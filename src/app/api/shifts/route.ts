@@ -15,6 +15,7 @@ import { supabaseAdmin } from '@/lib/supabase';
 //     { "date": "2026-11-19", "csr_name": "Maddie", "breaks": [{ "start": "2", "end": "3" }] }
 //       ↑ breaks only (a lunch reported mid-day): updates that day's stored shift
 //
+// Setters take one break a day, so "breaks" holds at most one; a second is rejected.
 // "breaks" (lunch etc.) is optional: leads arriving while the account's setter is on a
 // break aren't measured for Speed to Lead. Leave it out to keep the breaks already stored
 // for that day; send [] to clear them. Break times parse like shift times.
@@ -74,6 +75,7 @@ function parseRow(r: unknown): { row: Record<string, unknown> } | { error: strin
   const row: Record<string, unknown> = { shift_date: date, csr_key, csr_name, shift_start, shift_end, off, source: 'viktor', raw: x };
   if (x.breaks !== undefined) {
     if (!Array.isArray(x.breaks)) return { error: `breaks must be a list for ${csr_name} on ${date}` };
+    if (x.breaks.length > 1) return { error: `only one break a day: got ${x.breaks.length} for ${csr_name} on ${date}` };
     const breaks: { start: string; end: string }[] = [];
     for (const b of x.breaks as { start?: unknown; end?: unknown }[]) {
       const start = parseTime(b?.start), end = parseTime(b?.end, start);
