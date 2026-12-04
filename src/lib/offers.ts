@@ -1,4 +1,5 @@
 import { supabase, supabaseAdmin } from './supabase';
+import { graphGet, type GraphPage } from './metaGraph';
 import { fetchAll, type DateRange } from './queries';
 import type { FunnelPageLink } from './funnelAdmin';
 
@@ -106,8 +107,7 @@ async function liveAds(account: string, token: string): Promise<{ ads: MetaAd[];
   const ads: MetaAd[] = [];
   for (let page = 0; url && page < 10; page++) {
     // Cached briefly so flipping between pages doesn't refetch every account.
-    const res: Response = await fetch(url, { next: { revalidate: 300 } });
-    const j: { data?: MetaAd[]; error?: { message?: string }; paging?: { next?: string } } = await res.json();
+    const j: GraphPage<MetaAd> = await graphGet<MetaAd>(url, { waits: PAGE_WAITS, init: { next: { revalidate: 300 } } });
     if (j.error) return { ads, error: j.error.message ?? 'Meta API error' };
     ads.push(...(j.data ?? []));
     url = j.paging?.next ?? null;
@@ -115,20 +115,30 @@ async function liveAds(account: string, token: string): Promise<{ ads: MetaAd[];
   return { ads };
 }
 
-// Campaigns in an account that have spent since `since`, asked of Meta directly (today
-// included). The stored stats only update once a day, so a campaign switched back on
-// after the morning sync, or one whose sync failed, would otherwise look dormant and be
-// hidden. Best-effort: on any error, the stored stats alone decide.
-async function spentSince(account: string, since: string, token: string): Promise<Set<string>> {
+// A person is waiting on the Offers page, so retry Meta's temporary errors quickly.
+const PAGE_WAITS = [1000, 3000];
+
+// Spend and leads per campaign for a date range, asked of Meta directly (today included).
+// The stored stats only update once a day: a campaign switched back on after the morning
+// sync, or a client whose sync failed, would otherwise show stale numbers or look dormant.
+// null when Meta can't be read, and the stored stats are used instead.
+type InsightRow = { campaign_id?: string; spend?: string; actions?: { action_type: string; value: string }[] };
+type CampaignPerf = Map<string, { spend: number; leads: number }>;
+async function campaignPerf(account: string, since: string, until: string, token: string): Promise<CampaignPerf | null> {
   const acct = 'act_' + account.replace(/^act_/, '');
-  const today = new Date().toISOString().slice(0, 10);
-  const range = encodeURIComponent(JSON.stringify({ since, until: today }));
-  const out = new Set<string>();
-  try {
-    const res = await fetch(`${GRAPH}/${acct}/insights?level=campaign&fields=campaign_id,spend&time_range=${range}&limit=500&access_token=${token}`, { next: { revalidate: 300 } });
-    const j: { data?: { campaign_id?: string; spend?: string }[] } = await res.json();
-    for (const r of j.data ?? []) if (r.campaign_id && Number(r.spend) > 0) out.add(r.campaign_id);
-  } catch { /* fall back to stored stats */ }
+  const range = encodeURIComponent(JSON.stringify({ since, until }));
+  let url: string | null = `${GRAPH}/${acct}/insights?level=campaign&fields=campaign_id,spend,actions&time_range=${range}&limit=500&access_token=${token}`;
+  const out: CampaignPerf = new Map();
+  for (let page = 0; url && page < 10; page++) {
+    const j: GraphPage<InsightRow> = await graphGet<InsightRow>(url, { waits: PAGE_WAITS, init: { next: { revalidate: 300 } } });
+    if (j.error) return null;
+    for (const r of j.data ?? []) {
+      if (!r.campaign_id) continue;
+      const leads = Number(r.actions?.find(a => a.action_type === 'lead')?.value ?? 0) || 0;
+      out.set(r.campaign_id, { spend: Number(r.spend ?? 0) || 0, leads });
+    }
+    url = j.paging?.next ?? null;
+  }
   return out;
 }
 
@@ -155,8 +165,13 @@ export async function getActiveOffers(range: DateRange, clientId?: string, only?
   const [live, stats, recent, campaigns, funnels] = await Promise.all([
     Promise.all(accounts.map(async a => {
       const acct = String(a.meta_ad_account_id);
-      const [ads, spent] = await Promise.all([liveAds(acct, token), spentSince(acct, recentSince, token)]);
-      return { clientId: a.ghl_location_id, ...ads, spent };
+      const today = new Date().toISOString().slice(0, 10);
+      const [ads, inRange, recent] = await Promise.all([
+        liveAds(acct, token),
+        campaignPerf(acct, range.since, range.until, token),
+        campaignPerf(acct, recentSince, today, token),
+      ]);
+      return { clientId: a.ghl_location_id, ...ads, inRange, recent };
     })),
     fetchAll<{ campaign_source_id: string | null; spend_cents: number | null; leads: number | null }>(() =>
       supabase.from('meta_daily_stats')
@@ -202,12 +217,14 @@ export async function getActiveOffers(range: DateRange, clientId?: string, only?
     }
     for (const [campaignId, ads] of byCampaign) {
       const created = ads[0].campaign?.created_time?.slice(0, 10);
-      if (!spentRecently.has(campaignId) && !acc.spent.has(campaignId) && !(created && created >= recentSince)) continue;
+      const spentLive = (acc.recent?.get(campaignId)?.spend ?? 0) > 0;
+      if (!spentRecently.has(campaignId) && !spentLive && !(created && created >= recentSince)) continue;
       const read = ads.map(a => ({ ad: a, c: readCreative(a.creative) }));
       const form = read.some(r => r.c.form);
       const links = uniq(read.flatMap(r => r.c.links));
       const info = campInfo.get(campaignId);
-      const p = perf.get(campaignId) ?? { spend: 0, leads: 0 };
+      // Meta's live numbers when it answered; the stored stats otherwise.
+      const p = (acc.inRange ? acc.inRange.get(campaignId) : perf.get(campaignId)) ?? { spend: 0, leads: 0 };
       offers.push({
         campaignId,
         clientId: acc.clientId,
