@@ -32,14 +32,31 @@ type Insight = {
 };
 type Campaign = { id: string; name?: string; status?: string; objective?: string };
 
-// Follow Graph API cursor pagination until exhausted (or a sane page cap).
+// Follow Graph API cursor pagination until exhausted (or a sane page cap). A page that
+// fails with one of Meta's temporary errors ("Service temporarily unavailable", "An
+// unknown error occurred", rate limits) is retried a few times before giving up: one
+// such blip used to cost a client a whole day of stats.
+type GraphError = { message?: string; code?: number; is_transient?: boolean };
+const RETRY_WAITS_MS = [3000, 10000, 30000];
+const isTemporary = (e: GraphError) =>
+  e.is_transient === true || [1, 2, 4, 17, 32, 613].includes(e.code ?? -1)
+  || /temporar|unknown error|try again|too many calls|rate limit/i.test(e.message ?? '');
+
 async function graphPaged<T>(startUrl: string, cap = 50): Promise<{ data: T[]; error?: string }> {
   const out: T[] = [];
   let url: string | null = startUrl;
   let pages = 0;
   while (url && pages < cap) {
-    const res = await fetch(url);
-    const j: { data?: T[]; error?: { message?: string }; paging?: { next?: string } } = await res.json();
+    let j: { data?: T[]; error?: GraphError; paging?: { next?: string } } = {};
+    for (let attempt = 0; ; attempt++) {
+      try {
+        j = await (await fetch(url)).json();
+      } catch (e) {
+        j = { error: { message: e instanceof Error ? e.message : 'network error', is_transient: true } };
+      }
+      if (!j.error || !isTemporary(j.error) || attempt >= RETRY_WAITS_MS.length) break;
+      await new Promise(r => setTimeout(r, RETRY_WAITS_MS[attempt]));
+    }
     if (j.error) return { data: out, error: j.error.message ?? 'Meta API error' };
     out.push(...(j.data ?? []));
     url = j.paging?.next ?? null;

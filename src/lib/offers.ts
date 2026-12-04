@@ -6,7 +6,8 @@ import type { FunnelPageLink } from './funnelAdmin';
 // "Live" starts from Meta's own answer: a campaign with at least one ad whose
 // effective_status is ACTIVE (the ad, its ad set and its campaign all on). Old campaigns
 // can sit ACTIVE for years without delivering, so a campaign also has to have spent in
-// the last RECENT_DAYS days, or have been created within them (the daily sync lags). The
+// the last RECENT_DAYS days (stored stats, or Meta asked directly, since the daily sync
+// lags), or have been created within them. The
 // ads and their creatives are read straight from Meta with the agency system-user token
 // (META_ACCESS_TOKEN), since thumbnail links are signed and expire. Spend and leads come
 // from meta_daily_stats for the dashboard's date range, and the funnel's pages from
@@ -114,6 +115,23 @@ async function liveAds(account: string, token: string): Promise<{ ads: MetaAd[];
   return { ads };
 }
 
+// Campaigns in an account that have spent since `since`, asked of Meta directly (today
+// included). The stored stats only update once a day, so a campaign switched back on
+// after the morning sync, or one whose sync failed, would otherwise look dormant and be
+// hidden. Best-effort: on any error, the stored stats alone decide.
+async function spentSince(account: string, since: string, token: string): Promise<Set<string>> {
+  const acct = 'act_' + account.replace(/^act_/, '');
+  const today = new Date().toISOString().slice(0, 10);
+  const range = encodeURIComponent(JSON.stringify({ since, until: today }));
+  const out = new Set<string>();
+  try {
+    const res = await fetch(`${GRAPH}/${acct}/insights?level=campaign&fields=campaign_id,spend&time_range=${range}&limit=500&access_token=${token}`, { next: { revalidate: 300 } });
+    const j: { data?: { campaign_id?: string; spend?: string }[] } = await res.json();
+    for (const r of j.data ?? []) if (r.campaign_id && Number(r.spend) > 0) out.add(r.campaign_id);
+  } catch { /* fall back to stored stats */ }
+  return out;
+}
+
 const uniq = (xs: string[]) => [...new Set(xs.filter(Boolean))];
 
 // clientId narrows it to one client, so only that ad account is read from Meta.
@@ -135,7 +153,11 @@ export async function getActiveOffers(range: DateRange, clientId?: string, only?
     .filter(a => !only || only.has(a.ghl_location_id));
   const recentSince = new Date(Date.now() - RECENT_DAYS * 86_400_000).toISOString().slice(0, 10);
   const [live, stats, recent, campaigns, funnels] = await Promise.all([
-    Promise.all(accounts.map(async a => ({ clientId: a.ghl_location_id, ...(await liveAds(String(a.meta_ad_account_id), token)) }))),
+    Promise.all(accounts.map(async a => {
+      const acct = String(a.meta_ad_account_id);
+      const [ads, spent] = await Promise.all([liveAds(acct, token), spentSince(acct, recentSince, token)]);
+      return { clientId: a.ghl_location_id, ...ads, spent };
+    })),
     fetchAll<{ campaign_source_id: string | null; spend_cents: number | null; leads: number | null }>(() =>
       supabase.from('meta_daily_stats')
         .select('campaign_source_id, spend_cents, leads')
@@ -180,7 +202,7 @@ export async function getActiveOffers(range: DateRange, clientId?: string, only?
     }
     for (const [campaignId, ads] of byCampaign) {
       const created = ads[0].campaign?.created_time?.slice(0, 10);
-      if (!spentRecently.has(campaignId) && !(created && created >= recentSince)) continue;
+      if (!spentRecently.has(campaignId) && !acc.spent.has(campaignId) && !(created && created >= recentSince)) continue;
       const read = ads.map(a => ({ ad: a, c: readCreative(a.creative) }));
       const form = read.some(r => r.c.form);
       const links = uniq(read.flatMap(r => r.c.links));
