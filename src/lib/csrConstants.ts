@@ -31,6 +31,7 @@ export const hasRefTag = (tags: unknown): boolean =>
 export const SPEED_EXCLUDED_LEADS: Record<string, string> = {
   WILQApbs6CHxwvQQZmOG: 'Skin and Heal, julia f, 2026-11-04 11:59: slipped through, taken out on request',
   '0BPIbXhFGgh9sZQC1qoV': 'Sciene London, ben hodgson, 2026-11-13 17:28: invalid number (+4475546623), taken out on request',
+  nZ3xWtSlZuz6iRqtSj7V: 'TAG Aesthetics (Nadia), jennifer hartland, 2026-12-08 12:11: said she didn\'t want booking (no money right now), moved to Long Term Nurture that day; taken out on request',
 };
 
 // Leads a setter tags "unqualified" on the day they came in (wrong area, not eligible,
