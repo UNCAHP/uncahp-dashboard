@@ -206,7 +206,7 @@ export async function evaluateLeads(clients: ClientAssign[], range: DateRange): 
     const day = londonDate(l.date_added);
     const t = londonClock(l.date_added);
     if (unqualifiedThatDay(l, day)) continue; // tagged unqualified the day it came in
-    if (Object.values((l.stage_skip ?? {}) as Record<string, string>).some(at => londonDate(at) === day)) continue; // moved to Manual (text only) / Unqualified that day
+    if (Object.values((l.stage_skip ?? {}) as Record<string, string>).some(at => londonDate(at) === day)) continue; // moved to Manual / Unqualified / Long Term Nurture / Dead that day
     // The measured part of a shift runs from 10:30 (or its start, if later) to its end.
     const on = (byDay.get(day) ?? []).filter(s => t >= (s.start > SPEED_DAY_START ? s.start : SPEED_DAY_START) && t < s.end);
     if (on.length === 0) continue; // weekend, before 10:30, or nobody on shift → not measured

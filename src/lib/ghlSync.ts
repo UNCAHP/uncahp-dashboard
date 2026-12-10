@@ -107,7 +107,7 @@ export async function syncClientGhl(locationId: string): Promise<GhlSyncResult> 
 
   // What Speed to Lead needs to know about each contact, carried over from earlier syncs:
   //   unqualifiedSeenAt: when the "unqualified" tag was first seen (GHL doesn't date tags)
-  //   stageSkip:         { manual | unqualified → when the lead was moved into that stage }
+  //   stageSkip:         { manual | unqualified | long term nurture | dead leads → when the lead was moved into that stage }
   type Kept = { unqualifiedSeenAt?: string; stageSkip?: Record<string, string> };
   const kept = new Map<string, Kept>();
   for (let from = 0; ; from += 1000) {
