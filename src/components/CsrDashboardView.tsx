@@ -1,6 +1,7 @@
 'use client';
 
-import { Fragment, useEffect, useMemo, useState, useTransition } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition } from 'react';
+import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
 import { NavLink } from '@/components/NavProgress';
 import {
@@ -1346,16 +1347,11 @@ function Schedule({ schedule, clients }: { schedule: SetterSchedule; clients: Cl
                     const top = y(l.time);
                     lane = top - lastY < 10 ? lane + 1 : 0;
                     lastY = top;
-                    const c = byId.get(l.client_id);
-                    const st = LEAD_STYLE[l.outcome];
-                    return (
-                      <a key={l.source_id} href={ghlContact(l.client_id, l.source_id)} target="_blank" rel="noreferrer"
-                        className="absolute z-10 -translate-y-1/2" style={{ top, right: 6 + lane * 12 }}>
-                        <Tooltip always label={`${l.time} · ${l.name}${c ? ` · ${c.client_name}` : ''} · ${st.label}${l.minsToDial != null ? ` (${l.minsToDial}m)` : ''}`}>
-                          <span className={cn('block h-2.5 w-2.5 rounded-full border-2 ring-2 ring-surface transition-transform hover:scale-150', st.dot)} />
-                        </Tooltip>
-                      </a>
-                    );
+                    // The meeting or break an excused lead arrived in, for the hover card.
+                    const t = toMin(l.time);
+                    const during = l.outcome === 'meeting' ? sd?.meetings.find(m => t >= toMin(m.start) && t < toMin(m.end))
+                      : l.outcome === 'break' ? sd?.breaks.find(b => t >= toMin(b.start) && t < toMin(b.end)) : undefined;
+                    return <LeadDot key={l.source_id} lead={l} client={byId.get(l.client_id)} during={during} top={top} right={6 + lane * 12} />;
                   })}
                   {d === today && nowMin && toMin(nowMin) >= h0 * 60 && toMin(nowMin) <= h1 * 60 && (
                     <div className="pointer-events-none absolute inset-x-0 z-20 border-t-2 border-pink" style={{ top: y(nowMin) }}>
@@ -1416,6 +1412,89 @@ function Schedule({ schedule, clients }: { schedule: SetterSchedule; clients: Cl
           )}
         </section>
       </div>
+    </>
+  );
+}
+
+// One lead on the schedule: a dot at the time it arrived, opening the contact in GHL. Hover
+// or focus shows a card with the lead's details. The card is portalled to <body> with fixed
+// coordinates, so it never adds scrollbars to the calendar or gets clipped by it.
+function LeadDot({ lead: l, client, during, top, right }: {
+  lead: ScheduleLead; client?: ClientOption; during?: { start: string; end: string }; top: number; right: number;
+}) {
+  const dotRef = useRef<HTMLAnchorElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const st = LEAD_STYLE[l.outcome];
+  const close = () => { setOpen(false); setPos(null); };
+
+  // Place the card beside the dot: to its left if there's room (dots sit on the right of a
+  // day), else to its right; vertically centred on it, kept inside the window.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const d = dotRef.current?.getBoundingClientRect(), c = cardRef.current?.getBoundingClientRect();
+      if (!d || !c) return;
+      const gap = 10, pad = 8;
+      const left = d.left - gap - c.width >= pad ? d.left - gap - c.width : Math.min(d.right + gap, window.innerWidth - c.width - pad);
+      const top = Math.min(Math.max(d.top + d.height / 2 - c.height / 2, pad), window.innerHeight - c.height - pad);
+      setPos({ left, top });
+    };
+    place();
+    const hide = () => { setOpen(false); setPos(null); };
+    window.addEventListener('scroll', hide, true);
+    window.addEventListener('resize', hide);
+    return () => { window.removeEventListener('scroll', hide, true); window.removeEventListener('resize', hide); };
+  }, [open]);
+
+  const tone = l.outcome === 'dialled' ? 'text-green' : l.outcome === 'late' ? 'text-yellow' : l.outcome === 'never' ? 'text-red' : l.outcome === 'meeting' ? 'text-secondary' : 'text-fg-muted';
+  const outcome = l.outcome === 'dialled' ? `Dialled within ${SPEED_TO_LEAD_MINUTES} min`
+    : l.outcome === 'late' ? 'Dialled late'
+    : l.outcome === 'never' ? 'Never phoned that day'
+    : l.outcome === 'selfBooked' ? 'Paid before a call, not counted'
+    : l.outcome === 'meeting' ? 'Not measured: in a meeting'
+    : 'Not measured: on a break';
+  const rows: [string, string][] = [
+    ['Arrived', `${fmtDay(l.day)}, ${l.time}`],
+    ...(l.dialledAt ? [['First dial', `${l.dialledAt}${l.minsToDial != null ? ` (after ${durText(l.minsToDial)})` : ''}${l.dialledBy ? ` by ${l.dialledBy}` : ''}`] as [string, string]] : []),
+    ...(l.dialledAt ? [['Connected', l.connected ? `Yes, a call of 60s+ within ${SPEED_TO_LEAD_MINUTES} min` : 'No']] as [string, string][] : []),
+    ...(during ? [[l.outcome === 'meeting' ? 'Meeting' : 'Break', `${during.start}–${during.end}`]] as [string, string][] : []),
+  ];
+
+  return (
+    <>
+      <a ref={dotRef} href={ghlContact(l.client_id, l.source_id)} target="_blank" rel="noreferrer" aria-label={`${l.name}, ${l.time}, ${outcome}`}
+        onMouseEnter={() => setOpen(true)} onMouseLeave={close} onFocus={() => setOpen(true)} onBlur={close}
+        className="group/dot absolute z-10 -mt-[9px] p-1" style={{ top, right: right - 4 }}>
+        <span className={cn('block h-2.5 w-2.5 rounded-full border-2 ring-2 ring-surface transition-transform group-hover/dot:scale-150', st.dot)} />
+      </a>
+      {open && createPortal(
+        <div ref={cardRef} role="tooltip"
+          className="pointer-events-none fixed z-[100] w-72 rounded-xl border border-border-strong bg-surface-2 p-3.5 text-xs shadow-2xl shadow-black/50"
+          style={{ left: pos?.left ?? -9999, top: pos?.top ?? -9999, visibility: pos ? 'visible' : 'hidden' }}>
+          <div className="flex items-start gap-2.5">
+            {client && <Badge c={client} />}
+            <div className="min-w-0">
+              <div className="truncate text-sm font-semibold text-fg">{l.name}</div>
+              <div className="truncate text-fg-muted">{client?.client_name ?? 'Unknown account'}</div>
+            </div>
+          </div>
+          <div className={cn('mt-3 flex items-center gap-1.5 font-semibold', tone)}>
+            <span className={cn('h-2 w-2 shrink-0 rounded-full border-2', st.dot)} /> {outcome}
+          </div>
+          <dl className="mt-2 space-y-1 border-t border-border pt-2">
+            {rows.map(([k, v]) => (
+              <div key={k} className="flex gap-3">
+                <dt className="w-20 shrink-0 text-fg-dim">{k}</dt>
+                <dd className="min-w-0 text-fg">{v}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="mt-2.5 border-t border-border pt-2 text-[11px] text-fg-dim">Click the dot to open the contact in GHL</p>
+        </div>,
+        document.body,
+      )}
     </>
   );
 }

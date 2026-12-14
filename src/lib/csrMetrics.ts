@@ -505,6 +505,9 @@ export type ScheduleLead = {
   time: string;                                  // London HH:MM it arrived
   outcome: 'dialled' | 'late' | 'never' | 'selfBooked' | 'meeting' | 'break';
   minsToDial: number | null;
+  dialledAt: string | null;                      // London HH:MM of the first dial that day
+  dialledBy: string | null;                      // who made it
+  connected: boolean;                            // a 60s+ call within the window
 };
 export type SetterSchedule = {
   csr: string;
@@ -534,10 +537,13 @@ export async function getSetterSchedule(csr: string, clients: ClientAssign[], ra
       client_id: l.client_id, source_id: l.source_id, name: l.name, day: l.day, time: londonClock(l.arrivedAt),
       outcome: (l.selfBooked ? 'selfBooked' : l.attempted ? 'dialled' : l.firstDialBy ? 'late' : 'never') as ScheduleLead['outcome'],
       minsToDial: l.minsToDial,
+      dialledAt: l.firstDialAt ? londonClock(l.firstDialAt) : null,
+      dialledBy: l.firstDialBy,
+      connected: l.connected,
     })),
     ...excused.filter(e => e.csr === csr).map(e => ({
       client_id: e.client_id, source_id: e.source_id, name: e.name, day: e.day, time: londonClock(e.arrivedAt),
-      outcome: e.reason, minsToDial: null,
+      outcome: e.reason, minsToDial: null, dialledAt: null, dialledBy: null, connected: false,
     })),
   ].sort((a, b) => a.day.localeCompare(b.day) || a.time.localeCompare(b.time));
   return { csr, calendar: busy.has(csr), days, leads: out };
