@@ -82,6 +82,11 @@ export const CSR_MANAGES: Record<string, string[]> = {
 // replacing it. Everyone else keeps one break a day.
 export const MULTI_BREAK_SETTERS: string[] = ['cathy'];
 
+// Setters whose Google Calendar meetings are read (see google-apps-script/calendar-busy.gs,
+// whose SETTERS list must match). Every setter has a Schedule page on the CSR Dashboard;
+// only these see meetings on it.
+export const CALENDAR_SETTERS: string[] = ['cathy'];
+
 // Setters left out of the TEAM Speed to Lead rate. Their own dashboard still shows their
 // figure; only the team's overall rate (CSR Team view and home card) leaves out the leads
 // they were responsible for. Cathy manages the other setters, so the team rate is theirs.

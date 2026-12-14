@@ -10,7 +10,7 @@ import type { ClientOption } from '@/lib/queries';
 import type { ClientSpeed, ClientSpeedRow, SetterCard, ShiftRow, LeadEval, SetterSchedule, ScheduleLead } from '@/lib/csrMetrics';
 import type { BookingsBoard, AccountBookings, BookingCount } from '@/lib/csrBookings';
 import type { CallActivity, CallDay } from '@/lib/csrCalls';
-import { SPEED_TO_LEAD_MINUTES, SPEED_DAY_START, CSR_SETTERS, SPEED_TARGET_PCT, SPEED_TARGET_TEXT, SPEED_WINDOW_TEXT, TEAM_SPEED_EXCLUDES, TEAM_SPEED_EXCLUDED_NAMES, isTrackedSetter } from '@/lib/csrConstants';
+import { SPEED_TO_LEAD_MINUTES, SPEED_DAY_START, CALENDAR_SETTERS, CSR_SETTERS, SPEED_TARGET_PCT, SPEED_TARGET_TEXT, SPEED_WINDOW_TEXT, TEAM_SPEED_EXCLUDES, TEAM_SPEED_EXCLUDED_NAMES, isTrackedSetter } from '@/lib/csrConstants';
 import { syncClientCallsAction, syncSheetAction } from '@/app/actions/sync';
 import { useRouter } from 'next/navigation';
 import { clientInitials, clientColor } from '@/lib/clientVisuals';
@@ -409,13 +409,13 @@ function Person({ csr, setters, calls, bookings, monthName, href }: {
         <p className="mt-5 border-t border-border pt-3 text-xs text-fg-dim">{callsSyncNote(calls.syncedAt)}</p>
       </NavLink>
 
-      {csr !== 'team' && <ScheduleCard card={setters.find(x => x.csr === csr) ?? null} href={href({ csr, part: 'schedule' })} />}
+      {csr !== 'team' && <ScheduleCard card={setters.find(x => x.csr === csr) ?? null} meetingsShown={CALENDAR_SETTERS.includes(csr)} href={href({ csr, part: 'schedule' })} />}
     </div>
   );
 }
 
 // The Person page's way into the Schedule: meetings and breaks across the selected dates.
-function ScheduleCard({ card, href }: { card: SetterCard | null; href: string }) {
+function ScheduleCard({ card, meetingsShown, href }: { card: SetterCard | null; meetingsShown: boolean; href: string }) {
   const days = card?.days ?? [];
   const meetings = days.flatMap(d => d.breaks.filter(b => b.meeting));
   const breaks = days.flatMap(d => d.breaks.filter(b => !b.meeting));
@@ -423,15 +423,18 @@ function ScheduleCard({ card, href }: { card: SetterCard | null; href: string })
   const onShift = days.filter(d => !d.off).length;
   return (
     <NavLink href={href} className="group flex flex-col rounded-2xl border border-border bg-surface p-6 transition-colors hover:border-pink/50 xl:col-span-2">
-      <PanelHead icon={CalendarDays} title="Schedule" sub="Shifts, breaks and Google Calendar meetings, week by week, with each lead at the time it arrived" cta="Calendar" />
+      <PanelHead icon={CalendarDays} title="Schedule"
+        sub={meetingsShown ? 'Shifts, breaks and Google Calendar meetings, week by week, with each lead at the time it arrived' : 'Shifts and breaks, week by week, with each lead at the time it arrived'} cta="Calendar" />
       <dl className="mt-6 grid grid-cols-2 gap-x-8 gap-y-3 sm:grid-cols-4">
         <Stat label="Days on shift" value={onShift} />
-        <Stat label="Meetings on shift days" value={meetings.length} dot="bg-secondary" />
-        <div>
-          <dt className="text-[11px] text-fg-muted">Time in meetings</dt>
-          <dd className="mt-0.5 font-mono text-2xl font-semibold tabular-nums text-fg">{mins ? durText(mins) : '—'}</dd>
-        </div>
         <Stat label="Breaks" value={breaks.length} />
+        {meetingsShown && <Stat label="Meetings on shift days" value={meetings.length} dot="bg-secondary" />}
+        {meetingsShown && (
+          <div>
+            <dt className="text-[11px] text-fg-muted">Time in meetings</dt>
+            <dd className="mt-0.5 font-mono text-2xl font-semibold tabular-nums text-fg">{mins ? durText(mins) : '—'}</dd>
+          </div>
+        )}
       </dl>
     </NavLink>
   );
@@ -1175,6 +1178,8 @@ const LEAD_STYLE: Record<ScheduleLead['outcome'], { dot: string; label: string }
 function Schedule({ schedule, clients }: { schedule: SetterSchedule; clients: ClientOption[] }) {
   const byId = useMemo(() => new Map(clients.map(c => [c.client_id, c])), [clients]);
   const today = londonToday();
+  // Meetings only for setters whose Google Calendar is read; everyone else sees shifts and breaks.
+  const showMeetings = CALENDAR_SETTERS.includes(schedule.csr);
   // The 'now' line is drawn after mount only, so the server and browser render the same page.
   const [now, setNow] = useState<string | null>(null);
   useEffect(() => {
@@ -1204,7 +1209,7 @@ function Schedule({ schedule, clients }: { schedule: SetterSchedule; clients: Cl
   for (let i = 0; i < 7; i++) {
     const d = new Date(Date.parse(`${week}T12:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10);
     const sd = dayMap.get(d);
-    const busy = !!(sd?.shift || sd?.meetings.length || leadsByDay.get(d)?.length);
+    const busy = !!(sd?.shift || (showMeetings && sd?.meetings.length) || leadsByDay.get(d)?.length);
     if (i < 5 || busy) cols.push(d);
   }
 
@@ -1213,7 +1218,7 @@ function Schedule({ schedule, clients }: { schedule: SetterSchedule; clients: Cl
     const sd = dayMap.get(d);
     return [
       ...(sd?.shift ? [toMin(sd.shift.start), toMin(sd.shift.end)] : []),
-      ...(sd?.meetings ?? []).flatMap(m => [toMin(m.start), toMin(m.end)]),
+      ...(showMeetings ? sd?.meetings ?? [] : []).flatMap(m => [toMin(m.start), toMin(m.end)]),
       ...(sd?.breaks ?? []).flatMap(b => [toMin(b.start), toMin(b.end)]),
       ...(leadsByDay.get(d) ?? []).map(l => toMin(l.time)),
     ];
@@ -1231,20 +1236,29 @@ function Schedule({ schedule, clients }: { schedule: SetterSchedule; clients: Cl
       <section aria-label="Schedule summary" className="rounded-2xl border border-border bg-surface p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <dl className="grid grid-cols-2 gap-x-10 gap-y-3 sm:grid-cols-4">
-            <Stat label="Meetings" value={allMeetings.length} dot="bg-secondary" />
-            <div>
-              <dt className="text-[11px] text-fg-muted">Time in meetings</dt>
-              <dd className="mt-0.5 font-mono text-2xl font-semibold tabular-nums text-fg">{meetingMins ? durText(meetingMins) : '—'}</dd>
-            </div>
-            <Stat label="Leads during meetings" value={inMeeting.length} sub="not measured" />
+            {showMeetings ? (
+              <>
+                <Stat label="Meetings" value={allMeetings.length} dot="bg-secondary" />
+                <div>
+                  <dt className="text-[11px] text-fg-muted">Time in meetings</dt>
+                  <dd className="mt-0.5 font-mono text-2xl font-semibold tabular-nums text-fg">{meetingMins ? durText(meetingMins) : '—'}</dd>
+                </div>
+                <Stat label="Leads during meetings" value={inMeeting.length} sub="not measured" />
+              </>
+            ) : (
+              <>
+                <Stat label="Days on shift" value={schedule.days.filter(d => d.shift).length} />
+                <Stat label="Breaks" value={schedule.days.reduce((n, d) => n + d.breaks.length, 0)} />
+              </>
+            )}
             <Stat label="Leads during breaks" value={onBreak.length} sub="not measured" />
           </dl>
-          <span className={cn('inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-semibold', schedule.calendar ? 'bg-secondary/15 text-secondary' : 'bg-border text-fg-muted')}>
+          {showMeetings && <span className={cn('inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-semibold', schedule.calendar ? 'bg-secondary/15 text-secondary' : 'bg-border text-fg-muted')}>
             <CalendarDays size={12} /> {schedule.calendar ? 'Google Calendar connected' : 'No Google Calendar connected'}
-          </span>
+          </span>}
         </div>
         <p className="mt-5 border-t border-border pt-3 text-xs text-fg-dim">
-          {schedule.calendar
+          {showMeetings && schedule.calendar
             ? 'Meetings come from her Google Calendar (busy times only, no titles). Leads that arrive during a meeting or a break are left out of Speed to Lead. The calendar refreshes every 10 minutes.'
             : 'Breaks come from the Start of Day check-in through Viktor. Leads that arrive during a break are left out of Speed to Lead.'}
         </p>
@@ -1260,12 +1274,19 @@ function Schedule({ schedule, clients }: { schedule: SetterSchedule; clients: Cl
             <h2 className="ml-2 text-sm font-semibold text-fg">{fmtShort(week)} – {fmtShort(weekEnd)}</h2>
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-fg-muted">
-            <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm border-l-2 border-secondary bg-secondary/25" /> Meeting</span>
+            {showMeetings && <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm border-l-2 border-secondary bg-secondary/25" /> Meeting</span>}
             <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm bg-[repeating-linear-gradient(135deg,var(--color-border-strong)_0_3px,transparent_3px_6px)]" /> Break</span>
             <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm bg-white/[0.05] ring-1 ring-border" /> Shift</span>
             <span className="mx-1 h-3 w-px bg-border" />
-            {(['dialled', 'late', 'never', 'meeting'] as const).map(o => (
-              <span key={o} className="inline-flex items-center gap-1.5"><span className={cn('h-2.5 w-2.5 rounded-full border-2', LEAD_STYLE[o].dot)} /> {o === 'meeting' ? 'Lead, not measured' : LEAD_STYLE[o].label}</span>
+            {([
+              ['dialled', LEAD_STYLE.dialled.label],
+              ['late', LEAD_STYLE.late.label],
+              ['never', LEAD_STYLE.never.label],
+              ['selfBooked', 'paid before a call'],
+              ...(showMeetings ? [['meeting', 'lead in a meeting'] as const] : []),
+              ['break', 'lead on a break'],
+            ] as const).map(([o, label]) => (
+              <span key={o} className="inline-flex items-center gap-1.5"><span className={cn('h-2.5 w-2.5 rounded-full border-2', LEAD_STYLE[o].dot)} /> {label}</span>
             ))}
           </div>
         </div>
@@ -1275,7 +1296,7 @@ function Schedule({ schedule, clients }: { schedule: SetterSchedule; clients: Cl
             <div className="border-b border-border" />
             {cols.map(d => {
               const sd = dayMap.get(d);
-              const n = sd?.meetings.length ?? 0;
+              const n = showMeetings ? sd?.meetings.length ?? 0 : 0;
               return (
                 <div key={d} className={cn('border-b border-l border-border px-3 py-2', d === today && 'bg-pink/[0.06]')}>
                   <div className={cn('text-xs font-semibold', d === today ? 'text-pink' : 'text-fg')}>{fmtDay(d).replace(/ \w+$/, '')}</div>
@@ -1313,7 +1334,7 @@ function Schedule({ schedule, clients }: { schedule: SetterSchedule; clients: Cl
                       className="absolute inset-x-2 overflow-hidden rounded bg-[repeating-linear-gradient(135deg,var(--color-border-strong)_0_3px,transparent_3px_6px)] px-1.5 py-0.5 text-[10px] font-medium text-fg-muted"
                       style={{ top: y(b.start), height: span(b.start, b.end) }}>Break</Tooltip>
                   ))}
-                  {sd?.meetings.map(m => (
+                  {showMeetings && sd?.meetings.map(m => (
                     <Tooltip key={`m${m.start}`} always label={`Meeting ${m.start}–${m.end} (${durText(toMin(m.end) - toMin(m.start))})`}
                       className="absolute left-2 right-6 overflow-hidden rounded border-l-2 border-secondary bg-secondary/20 px-1.5 py-0.5 text-[10px] leading-tight text-fg"
                       style={{ top: y(m.start), height: span(m.start, m.end) }}>
@@ -1348,8 +1369,8 @@ function Schedule({ schedule, clients }: { schedule: SetterSchedule; clients: Cl
         </div>
       </section>
 
-      <div className="grid gap-6 xl:grid-cols-2">
-        <section aria-label="Meetings" className="rounded-2xl border border-border bg-surface p-6">
+      <div className={cn('grid gap-6', showMeetings && 'xl:grid-cols-2')}>
+        {showMeetings && <section aria-label="Meetings" className="rounded-2xl border border-border bg-surface p-6">
           <h2 className="inline-flex items-center gap-2 text-base font-bold text-fg"><CalendarDays size={16} className="text-secondary" /> Meetings</h2>
           <p className="mt-0.5 text-xs text-fg-muted">From her Google Calendar, selected dates, newest first</p>
           {allMeetings.length === 0 ? (
@@ -1364,11 +1385,11 @@ function Schedule({ schedule, clients }: { schedule: SetterSchedule; clients: Cl
               ))}
             </ul>
           )}
-        </section>
+        </section>}
 
         <section aria-label="Leads not measured" className="rounded-2xl border border-border bg-surface p-6">
           <h2 className="text-base font-bold text-fg">Leads not measured</h2>
-          <p className="mt-0.5 text-xs text-fg-muted">Arrived while she was in a meeting or on a break</p>
+          <p className="mt-0.5 text-xs text-fg-muted">{showMeetings ? 'Arrived while she was in a meeting or on a break' : 'Arrived while she was on a break'}</p>
           {inMeeting.length + onBreak.length === 0 ? (
             <p className="mt-4 text-xs text-fg-dim">None in this range.</p>
           ) : (

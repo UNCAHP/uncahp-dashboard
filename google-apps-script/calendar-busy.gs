@@ -32,6 +32,7 @@
  */
 
 // Setters whose meetings count, keyed like the dashboard (lowercased first name).
+// Must match CALENDAR_SETTERS in the dashboard (src/lib/csrConstants.ts).
 var SETTERS = {
   cathy: 'cathy@uncahp.com',
 };
