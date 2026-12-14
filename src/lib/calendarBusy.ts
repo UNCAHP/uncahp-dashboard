@@ -41,8 +41,26 @@ function toBlocks(startIso: string, endIso: string): Busy[] {
 // Busy blocks by setter key for the range. If the script can't be reached, the error is
 // logged and the last copy for that range (if any) is used, so a Google hiccup never
 // breaks the dashboard; at worst meetings aren't taken out for a few minutes.
+// Env values pasted with the usual extras still work: surrounding spaces, quotes or
+// backticks, a leading "NAME=", or a query string / trailing slash on the URL.
+const cleanEnv = (v: string | undefined, name: string): string | undefined => {
+  let s = (v ?? '').trim();
+  if (s.startsWith(`${name}=`)) s = s.slice(name.length + 1).trim();
+  s = s.replace(/^[`'"<\s]+|[`'">\s]+$/g, '');
+  return s || undefined;
+};
+const cleanUrl = (v: string | undefined): string | undefined => {
+  const s = cleanEnv(v, 'CALENDAR_BUSY_URL');
+  return s?.split(/[?#]/)[0].replace(/\/+$/, '');
+};
+// The URL for logs: enough to compare with the deployment, never the token.
+const showUrl = (u: string) => {
+  const m = u.match(/^https:\/\/script\.google\.com\/macros\/s\/([^/]+)\/(\w+)$/);
+  return m ? `script.google.com/macros/s/${m[1].slice(0, 8)}…${m[1].slice(-6)}/${m[2]} (id ${m[1].length} chars)` : `"${u.slice(0, 60)}" (${u.length} chars, not a script.google.com /macros/s/<id>/exec address)`;
+};
+
 export async function getCalendarBusy(range: DateRange): Promise<Map<string, Busy[]>> {
-  const url = process.env.CALENDAR_BUSY_URL?.trim(), token = process.env.CALENDAR_BUSY_TOKEN?.trim();
+  const url = cleanUrl(process.env.CALENDAR_BUSY_URL), token = cleanEnv(process.env.CALENDAR_BUSY_TOKEN, 'CALENDAR_BUSY_TOKEN');
   if (!url || !token) return new Map();
   const key = `${range.since}|${range.until}`;
   const hit = cache.get(key);
@@ -60,7 +78,7 @@ async function fetchBusy(url: string, token: string, range: DateRange, stale?: M
   try {
     const q = new URLSearchParams({ token, from: range.since, to: range.until });
     const res = await fetch(`${url}?${q}`, { cache: 'no-store', redirect: 'follow', signal: AbortSignal.timeout(15_000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status} from ${showUrl(url)}`);
     const body = await res.json() as { ok?: boolean; error?: string; errors?: string[]; busy?: Record<string, { start: string; end: string }[]> };
     if (!body.ok || !body.busy) throw new Error(body.error ?? 'no busy times in the answer');
     if (body.errors?.length) console.warn(`[calendar] ${body.errors.join('; ')}`);
