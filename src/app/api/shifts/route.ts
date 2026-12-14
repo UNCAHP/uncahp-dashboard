@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabase';
+import { MULTI_BREAK_SETTERS } from '@/lib/csrConstants';
 
 // Shift intake for Viktor (the third-party Slack CSR bot). After the morning Start of Day
 // check-in it POSTs each setter's hours here; we upsert into csr_shifts. This sits in
@@ -16,6 +17,9 @@ import { supabaseAdmin } from '@/lib/supabase';
 //       ↑ breaks only (a lunch reported mid-day): updates that day's stored shift
 //
 // Setters take one break a day, so "breaks" holds at most one; a second is rejected.
+// The exception is MULTI_BREAK_SETTERS (Cathy, for her meetings): she can send several,
+// and a breaks-only row from her ADDS its breaks to the ones already stored that day
+// (send [] to clear them).
 // "breaks" (lunch etc.) is optional: leads arriving while the account's setter is on a
 // break aren't measured for Speed to Lead. Leave it out to keep the breaks already stored
 // for that day; send [] to clear them. Break times parse like shift times.
@@ -75,7 +79,7 @@ function parseRow(r: unknown): { row: Record<string, unknown> } | { error: strin
   const row: Record<string, unknown> = { shift_date: date, csr_key, csr_name, shift_start, shift_end, off, source: 'viktor', raw: x };
   if (x.breaks !== undefined) {
     if (!Array.isArray(x.breaks)) return { error: `breaks must be a list for ${csr_name} on ${date}` };
-    if (x.breaks.length > 1) return { error: `only one break a day: got ${x.breaks.length} for ${csr_name} on ${date}` };
+    if (x.breaks.length > 1 && !MULTI_BREAK_SETTERS.includes(csr_key)) return { error: `only one break a day: got ${x.breaks.length} for ${csr_name} on ${date}` };
     const breaks: { start: string; end: string }[] = [];
     for (const b of x.breaks as { start?: unknown; end?: unknown }[]) {
       const start = parseTime(b?.start), end = parseTime(b?.end, start);
@@ -111,8 +115,19 @@ export async function POST(req: Request) {
   // Breaks-only rows update the day's stored shift; they can't create one (no hours).
   let missing = 0;
   for (const r of rows.filter(r => r.breaksOnly)) {
+    let breaks = r.breaks as { start: string; end: string }[];
+    if (MULTI_BREAK_SETTERS.includes(r.csr_key as string) && breaks.length > 0) {
+      const { data: cur, error: e1 } = await supabaseAdmin.from('csr_shifts').select('breaks')
+        .eq('csr_key', r.csr_key as string).eq('shift_date', r.shift_date as string).maybeSingle();
+      if (e1) return Response.json({ ok: false, error: e1.message }, { status: 500 });
+      const stored = (Array.isArray(cur?.breaks) ? cur.breaks : []) as { start: string; end: string }[];
+      const seen = new Set<string>();
+      breaks = [...stored, ...breaks]
+        .filter(b => { const k = `${b.start}-${b.end}`; if (seen.has(k)) return false; seen.add(k); return true; })
+        .sort((a, b) => a.start.localeCompare(b.start));
+    }
     const { data, error } = await supabaseAdmin.from('csr_shifts')
-      .update({ breaks: r.breaks }).eq('csr_key', r.csr_key as string).eq('shift_date', r.shift_date as string).select('csr_key');
+      .update({ breaks }).eq('csr_key', r.csr_key as string).eq('shift_date', r.shift_date as string).select('csr_key');
     if (error) return Response.json({ ok: false, error: error.message }, { status: 500 });
     if (!data?.length) {
       missing++;

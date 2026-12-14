@@ -77,6 +77,11 @@ export const CSR_MANAGES: Record<string, string[]> = {
   cathy: ['alexis', 'maddie'],
 };
 
+// Setters who can log more than one break a day through Viktor (/api/shifts), e.g. Cathy,
+// who has lots of meetings. Each break she reports is added to the day's list rather than
+// replacing it. Everyone else keeps one break a day.
+export const MULTI_BREAK_SETTERS: string[] = ['cathy'];
+
 // Setters left out of the TEAM Speed to Lead rate. Their own dashboard still shows their
 // figure; only the team's overall rate (CSR Team view and home card) leaves out the leads
 // they were responsible for. Cathy manages the other setters, so the team rate is theirs.
