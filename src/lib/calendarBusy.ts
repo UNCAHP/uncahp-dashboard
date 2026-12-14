@@ -42,7 +42,8 @@ function toBlocks(startIso: string, endIso: string): Busy[] {
 // logged and the last copy for that range (if any) is used, so a Google hiccup never
 // breaks the dashboard; at worst meetings aren't taken out for a few minutes.
 // Env values pasted with the usual extras still work: surrounding spaces, quotes or
-// backticks, a leading "NAME=", or a query string / trailing slash on the URL.
+// backticks, a leading "NAME=", a query string / trailing slash on the URL, or the
+// browser's "/u/1/" account picker in it.
 const cleanEnv = (v: string | undefined, name: string): string | undefined => {
   let s = (v ?? '').trim();
   if (s.startsWith(`${name}=`)) s = s.slice(name.length + 1).trim();
@@ -51,7 +52,9 @@ const cleanEnv = (v: string | undefined, name: string): string | undefined => {
 };
 const cleanUrl = (v: string | undefined): string | undefined => {
   const s = cleanEnv(v, 'CALENDAR_BUSY_URL');
-  return s?.split(/[?#]/)[0].replace(/\/+$/, '');
+  // "/u/1/" is the account picker Google adds when the URL is copied from a browser signed
+  // in to more than one Google account; the server calls signed out, where it's a 404.
+  return s?.split(/[?#]/)[0].replace(/\/+$/, '').replace(/\/macros\/u\/\d+\//, '/macros/');
 };
 // The URL for logs: enough to compare with the deployment, never the token.
 const showUrl = (u: string) => {
