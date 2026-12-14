@@ -19,7 +19,8 @@ import { MULTI_BREAK_SETTERS } from '@/lib/csrConstants';
 // Setters take one break a day, so "breaks" holds at most one; a second is rejected.
 // The exception is MULTI_BREAK_SETTERS (Cathy, for her meetings): she can send several,
 // and a breaks-only row from her ADDS its breaks to the ones already stored that day
-// (send [] to clear them).
+// (send [] to clear them). Her Google Calendar meetings are also counted automatically
+// (see lib/calendarBusy.ts), so she only needs to report ones that aren't in it.
 // "breaks" (lunch etc.) is optional: leads arriving while the account's setter is on a
 // break aren't measured for Speed to Lead. Leave it out to keep the breaks already stored
 // for that day; send [] to clear them. Break times parse like shift times.

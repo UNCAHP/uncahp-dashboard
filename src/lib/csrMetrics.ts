@@ -3,6 +3,7 @@ import type { DateRange } from './queries';
 import { SPEED_TO_LEAD_MINUTES, SPEED_DAY_START, SPEED_WEEKDAYS_ONLY, SPEED_EXCLUDED_LEADS, UNQUALIFIED_SEEN_BY, hasRefTag, hasUnqualifiedTag, isTrackedSetter } from './csrConstants';
 import { isTestLead } from '@/lib/testLeads';
 import { getAssignmentHistory, ownerOn, ownersBetween } from './csrAssignments';
+import { getCalendarBusy } from './calendarBusy';
 
 // ─── Speed to Lead ───────────────────────────────────────────────────────────
 // "% of new leads with an outbound dial within 30 min of enquiry, during setter shifts".
@@ -79,7 +80,7 @@ export async function pageAll<T>(build: (from: number, to: number) => PromiseLik
   return out;
 }
 
-export type ShiftBreak = { start: string; end: string };
+export type ShiftBreak = { start: string; end: string; meeting?: boolean }; // meeting: from her Google Calendar
 export type Shift = { date: string; csr: string; start: string; end: string; off: boolean; breaks: ShiftBreak[] };
 
 export async function getShifts(range: DateRange): Promise<Shift[]> {
@@ -91,9 +92,13 @@ export async function getShifts(range: DateRange): Promise<Shift[]> {
     .order('shift_date')
     .order('shift_start');
   // Before migration 0023 there's no breaks column; read shifts without it.
-  let res = await read('shift_date, csr_key, shift_start, shift_end, off, breaks');
+  const [first, busy] = await Promise.all([read('shift_date, csr_key, shift_start, shift_end, off, breaks'), getCalendarBusy(range)]);
+  let res = first;
   if (res.error) res = await read('shift_date, csr_key, shift_start, shift_end, off');
   const rows = (res.data ?? []) as unknown as { shift_date: string; csr_key: string; shift_start: string | null; shift_end: string | null; off: boolean; breaks?: unknown }[];
+  // Meetings in a setter's Google Calendar count as breaks (see calendarBusy.ts).
+  const meetings = (csr: string, date: string): ShiftBreak[] =>
+    (busy.get(csr) ?? []).filter(b => b.date === date).map(b => ({ start: b.start, end: b.end, meeting: true }));
   return rows.map(r => ({
     date: r.shift_date,
     csr: r.csr_key,
@@ -103,7 +108,7 @@ export async function getShifts(range: DateRange): Promise<Shift[]> {
     breaks: Array.isArray(r.breaks)
       ? (r.breaks as { start?: unknown; end?: unknown }[]).filter(b => typeof b?.start === 'string' && typeof b?.end === 'string').map(b => ({ start: String(b.start).slice(0, 5), end: String(b.end).slice(0, 5) }))
       : [],
-  }));
+  })).map(s => s.off ? s : { ...s, breaks: [...s.breaks, ...meetings(s.csr, s.date)].sort((a, b) => a.start.localeCompare(b.start)) });
 }
 
 // One evaluated lead — everything the views need, computed once.
@@ -217,7 +222,8 @@ export async function evaluateLeads(clients: ClientAssign[], range: DateRange): 
     const dated = ownerOn(history, l.location_id, day);
     const own = dated === undefined ? assigned.get(l.location_id) ?? null : dated;
     // Only the assigned setter answers for a lead, and only while she's on shift — not
-    // before she starts, after she finishes, or while she's on a break (lunch).
+    // before she starts, after she finishes, or while she's on a break (lunch) or in a
+    // meeting in her Google Calendar.
     const ownShift = own ? on.find(s => s.csr === own) : undefined;
     if (!own || !ownShift) continue;
     if (ownShift.breaks.some(b => t >= b.start && t < b.end)) continue;
