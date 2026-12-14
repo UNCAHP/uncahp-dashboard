@@ -20,6 +20,7 @@ export type Busy = { date: string; start: string; end: string }; // London day, 
 const TTL_MS = 10 * 60_000;
 const LONGEST_MEETING_MS = 12 * 3_600_000;
 const cache = new Map<string, { at: number; busy: Map<string, Busy[]> }>();
+const inflight = new Map<string, Promise<Map<string, Busy[]>>>(); // one fetch per range at a time
 
 const londonDate = (d: Date): string => {
   const p = d.toLocaleDateString('en-GB', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).split('/');
@@ -46,6 +47,16 @@ export async function getCalendarBusy(range: DateRange): Promise<Map<string, Bus
   const key = `${range.since}|${range.until}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < TTL_MS) return hit.busy;
+  let p = inflight.get(key);
+  if (!p) {
+    p = fetchBusy(url, token, range, hit?.busy).finally(() => inflight.delete(key));
+    inflight.set(key, p);
+  }
+  return p;
+}
+
+async function fetchBusy(url: string, token: string, range: DateRange, stale?: Map<string, Busy[]>): Promise<Map<string, Busy[]>> {
+  const key = `${range.since}|${range.until}`;
   try {
     const q = new URLSearchParams({ token, from: range.since, to: range.until });
     const res = await fetch(`${url}?${q}`, { cache: 'no-store', redirect: 'follow', signal: AbortSignal.timeout(15_000) });
@@ -61,7 +72,7 @@ export async function getCalendarBusy(range: DateRange): Promise<Map<string, Bus
     cache.set(key, { at: Date.now(), busy });
     return busy;
   } catch (err) {
-    console.warn(`[calendar] busy times unavailable: ${(err as Error).message}${hit ? ' (using the last copy)' : ''}`);
-    return hit?.busy ?? new Map();
+    console.warn(`[calendar] busy times unavailable: ${(err as Error).message}${stale ? ' (using the last copy)' : ''}`);
+    return stale ?? new Map();
   }
 }

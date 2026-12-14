@@ -42,7 +42,7 @@ import {
 } from '@/lib/queries';
 import { getAdminClients } from '@/lib/clientAdmin';
 import { getAdminFunnels } from '@/lib/funnelAdmin';
-import { getClientSpeed, getClientSpeedRows, getSetterScorecard, evaluateLeads } from '@/lib/csrMetrics';
+import { getClientSpeed, getClientSpeedRows, getSetterScorecard, evaluateLeads, getSetterSchedule, type SetterSchedule } from '@/lib/csrMetrics';
 import { getCallActivity, type CallActivity } from '@/lib/csrCalls';
 import { setterClients, CSR_SETTERS, CSR_MANAGES, TEAM_SPEED_EXCLUDES } from '@/lib/csrConstants';
 import { clientInitials, clientColor } from '@/lib/clientVisuals';
@@ -204,23 +204,26 @@ async function MainContent({ params, clients, user }: { params: SearchParams; cl
 
   // CSR Dashboard (the 'calls' view): the team and each setter, each with Bookings against
   // target and Speed to Lead, both opening a per-account breakdown. ?csr= picks whose
-  // dashboard (team | setter key), ?part= the breakdown (bookings | stl), ?client= one
+  // dashboard (team | setter key), ?part= the breakdown (bookings | stl | calls | schedule), ?client= one
   // account's full Speed to Lead detail. Only B2C clients with an assigned, tracked setter
   // are measured for Speed to Lead; bookings cover every B2C client.
   const csrKeys = ['team', ...CSR_SETTERS.map(s => s.key)];
   const csrSel: CsrKey | null = csrKeys.includes(params.csr ?? '') ? params.csr! : null;
-  const csrPart: CsrPart | null = csrSel && (params.part === 'bookings' || params.part === 'stl' || params.part === 'calls') ? params.part : null;
+  const csrPart: CsrPart | null = csrSel && (params.part === 'bookings' || params.part === 'stl' || params.part === 'calls' || (params.part === 'schedule' && csrSel !== 'team')) ? params.part : null;
   let callsOverview: CallOverviewRow[] = [];
   let callsDetail: CallDetail | null = null;
   let callsSetters: SetterCard[] = [];
   let callsLeads: LeadEval[] = [];
   let csrBookings: BookingsBoard | null = null;
   let csrCalls: CallActivity = { rows: [], syncedAt: null };
+  let csrSchedule: SetterSchedule | null = null;
   if (view === 'calls') {
     const measured = setterClients(clients).map(c => ({ client_id: c.client_id, csr: c.csr_key ?? null }));
     const detailClient = callsClient ? clients.find(c => c.client_id === callsClient) : undefined;
     if (detailClient) {
       callsDetail = { client: detailClient, speed: await getClientSpeed(detailClient.client_id, range) };
+    } else if (csrPart === 'schedule' && csrSel) {
+      csrSchedule = await getSetterSchedule(csrSel, measured, range);
     } else {
       // One evaluation of every lead feeds the team rows, the setter cards and the lead lists.
       const needsSpeed = csrPart !== 'bookings' && csrPart !== 'calls';
@@ -377,6 +380,7 @@ async function MainContent({ params, clients, user }: { params: SearchParams; cl
             setters={callsSetters}
             leads={callsLeads}
             calls={csrCalls}
+            schedule={csrSchedule}
             bookings={csrBookings ?? EMPTY_BOARD(range.until)}
             clients={clients}
             since={range.since}

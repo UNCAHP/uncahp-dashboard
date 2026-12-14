@@ -1,16 +1,16 @@
 'use client';
 
-import { Fragment, useMemo, useState, useTransition } from 'react';
+import { Fragment, useEffect, useMemo, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import { NavLink } from '@/components/NavProgress';
 import {
-  Loader2, RefreshCw, ArrowLeft, ChevronRight, ChevronDown, ChevronUp, Users, PhoneOutgoing, Phone, Moon, CalendarCheck, Zap, ExternalLink,
+  Loader2, RefreshCw, ArrowLeft, ChevronRight, ChevronLeft, ChevronDown, ChevronUp, Users, PhoneOutgoing, Phone, Moon, CalendarCheck, CalendarDays, Zap, ExternalLink,
 } from 'lucide-react';
 import type { ClientOption } from '@/lib/queries';
-import type { ClientSpeed, ClientSpeedRow, SetterCard, ShiftRow, LeadEval } from '@/lib/csrMetrics';
+import type { ClientSpeed, ClientSpeedRow, SetterCard, ShiftRow, LeadEval, SetterSchedule, ScheduleLead } from '@/lib/csrMetrics';
 import type { BookingsBoard, AccountBookings, BookingCount } from '@/lib/csrBookings';
 import type { CallActivity, CallDay } from '@/lib/csrCalls';
-import { SPEED_TO_LEAD_MINUTES, CSR_SETTERS, SPEED_TARGET_PCT, SPEED_TARGET_TEXT, SPEED_WINDOW_TEXT, TEAM_SPEED_EXCLUDES, TEAM_SPEED_EXCLUDED_NAMES, isTrackedSetter } from '@/lib/csrConstants';
+import { SPEED_TO_LEAD_MINUTES, SPEED_DAY_START, CSR_SETTERS, SPEED_TARGET_PCT, SPEED_TARGET_TEXT, SPEED_WINDOW_TEXT, TEAM_SPEED_EXCLUDES, TEAM_SPEED_EXCLUDED_NAMES, isTrackedSetter } from '@/lib/csrConstants';
 import { syncClientCallsAction, syncSheetAction } from '@/app/actions/sync';
 import { useRouter } from 'next/navigation';
 import { clientInitials, clientColor } from '@/lib/clientVisuals';
@@ -22,7 +22,7 @@ export type CallOverviewRow = { client: ClientOption; row: ClientSpeedRow };
 export type CallDetail = { client: ClientOption; speed: ClientSpeed };
 // Whose dashboard is open: the whole team, or one setter (lowercased first name).
 export type CsrKey = 'team' | string;
-export type CsrPart = 'bookings' | 'stl' | 'calls';
+export type CsrPart = 'bookings' | 'stl' | 'calls' | 'schedule';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -180,7 +180,7 @@ function syncNote(board: BookingsBoard): string {
 // ─── The dashboard ───────────────────────────────────────────────────────────
 
 export function CsrDashboardView({
-  visible, csr, part, overview, detail, setters, leads, calls, bookings, clients, since, until,
+  visible, csr, part, overview, detail, setters, leads, calls, schedule, bookings, clients, since, until,
 }: {
   visible: CsrKey[] | null;       // dashboards this user may open; null = all
   csr: CsrKey | null;
@@ -190,6 +190,7 @@ export function CsrDashboardView({
   setters: SetterCard[];
   leads: LeadEval[];
   calls: CallActivity;
+  schedule: SetterSchedule | null; // only on the schedule breakdown
   bookings: BookingsBoard;
   clients: ClientOption[];
   since: string;
@@ -207,11 +208,12 @@ export function CsrDashboardView({
   const crumbs: { label: string; href: string }[] = [];
   if (csr) crumbs.push({ label: 'CSR Dashboard', href: href({}) });
   if (csr && (part || detail)) crumbs.push({ label: personLabel(csr), href: href({ csr }) });
-  if (csr && part && detail) crumbs.push({ label: part === 'bookings' ? 'Bookings' : part === 'calls' ? 'Calls made' : 'Speed to Lead', href: href({ csr, part }) });
+  if (csr && part && detail) crumbs.push({ label: part === 'bookings' ? 'Bookings' : part === 'calls' ? 'Calls made' : part === 'schedule' ? 'Schedule' : 'Speed to Lead', href: href({ csr, part }) });
 
   let body: React.ReactNode;
   if (detail) body = <Detail row={detail} />;
   else if (!csr) body = <Home visible={visible} setters={setters} calls={calls} bookings={bookings} monthName={monthName} href={href} />;
+  else if (part === 'schedule') body = schedule ? <Schedule schedule={schedule} clients={clients} /> : null;
   else if (part === 'calls') body = <CallsMade csr={csr} calls={calls} clients={clients} since={since} until={until} />;
   else if (part === 'bookings') body = <BookingsAccounts csr={csr} bookings={bookings} clients={clients} monthName={monthName} />;
   else if (part === 'stl') body = <SpeedAccounts csr={csr} overview={overview} setters={setters} leads={leads} clients={clients} detailHref={id => href({ csr, part, client: id })} />;
@@ -222,6 +224,7 @@ export function CsrDashboardView({
     : part === 'bookings' ? `${personLabel(csr)} · Bookings`
     : part === 'stl' ? `${personLabel(csr)} · Speed to Lead`
     : part === 'calls' ? `${personLabel(csr)} · Calls made`
+    : part === 'schedule' ? `${personLabel(csr)} · Schedule`
     : personLabel(csr);
 
   return (
@@ -405,7 +408,32 @@ function Person({ csr, setters, calls, bookings, monthName, href }: {
         </div>
         <p className="mt-5 border-t border-border pt-3 text-xs text-fg-dim">{callsSyncNote(calls.syncedAt)}</p>
       </NavLink>
+
+      {csr !== 'team' && <ScheduleCard card={setters.find(x => x.csr === csr) ?? null} href={href({ csr, part: 'schedule' })} />}
     </div>
+  );
+}
+
+// The Person page's way into the Schedule: meetings and breaks across the selected dates.
+function ScheduleCard({ card, href }: { card: SetterCard | null; href: string }) {
+  const days = card?.days ?? [];
+  const meetings = days.flatMap(d => d.breaks.filter(b => b.meeting));
+  const breaks = days.flatMap(d => d.breaks.filter(b => !b.meeting));
+  const mins = meetings.reduce((n, m) => n + toMin(m.end) - toMin(m.start), 0);
+  const onShift = days.filter(d => !d.off).length;
+  return (
+    <NavLink href={href} className="group flex flex-col rounded-2xl border border-border bg-surface p-6 transition-colors hover:border-pink/50 xl:col-span-2">
+      <PanelHead icon={CalendarDays} title="Schedule" sub="Shifts, breaks and Google Calendar meetings, week by week, with each lead at the time it arrived" cta="Calendar" />
+      <dl className="mt-6 grid grid-cols-2 gap-x-8 gap-y-3 sm:grid-cols-4">
+        <Stat label="Days on shift" value={onShift} />
+        <Stat label="Meetings on shift days" value={meetings.length} dot="bg-secondary" />
+        <div>
+          <dt className="text-[11px] text-fg-muted">Time in meetings</dt>
+          <dd className="mt-0.5 font-mono text-2xl font-semibold tabular-nums text-fg">{mins ? durText(mins) : '—'}</dd>
+        </div>
+        <Stat label="Breaks" value={breaks.length} />
+      </dl>
+    </NavLink>
   );
 }
 
@@ -555,14 +583,14 @@ function CallsMade({ csr, calls, clients, since, until }: { csr: CsrKey; calls: 
   );
 }
 
-function PanelHead({ icon: Icon, title, sub, info }: { icon: typeof Zap; title: string; sub: string; info?: string }) {
+function PanelHead({ icon: Icon, title, sub, info, cta = 'By account' }: { icon: typeof Zap; title: string; sub: string; info?: string; cta?: string }) {
   return (
     <div className="flex items-start justify-between gap-3">
       <div>
         <h2 className="inline-flex items-center gap-2 text-xl font-bold tracking-tight text-fg"><Icon size={18} className="text-pink" /> {title}{info && <InfoTip text={info} />}</h2>
         <p className="mt-0.5 text-xs text-fg-muted">{sub}</p>
       </div>
-      <span className="inline-flex items-center gap-1 text-xs font-medium text-fg-muted transition-colors group-hover:text-pink">By account <ChevronRight size={14} className="transition-transform group-hover:translate-x-0.5" /></span>
+      <span className="inline-flex items-center gap-1 text-xs font-medium text-fg-muted transition-colors group-hover:text-pink">{cta} <ChevronRight size={14} className="transition-transform group-hover:translate-x-0.5" /></span>
     </div>
   );
 }
@@ -1122,5 +1150,251 @@ function Badge({ c, big = false }: { c: ClientOption; big?: boolean }) {
     <div className={cn(cls, 'flex shrink-0 items-center justify-center text-[10px] font-bold text-fg-muted')} style={{ background: clientColor(c.client_id) }}>
       {clientInitials(c.client_name)}
     </div>
+  );
+}
+
+// ─── Schedule: a week calendar of shift, breaks, calendar meetings and leads ──
+
+const toMin = (hhmm: string) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
+const durText = (mins: number) => (mins < 60 ? `${mins}m` : `${Math.floor(mins / 60)}h${mins % 60 ? ` ${mins % 60}m` : ''}`);
+const HOUR_PX = 52;
+const londonToday = () => {
+  const p = new Date().toLocaleDateString('en-GB', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).split('/');
+  return `${p[2]}-${p[1]}-${p[0]}`;
+};
+
+const LEAD_STYLE: Record<ScheduleLead['outcome'], { dot: string; label: string }> = {
+  dialled: { dot: 'bg-green border-green', label: `dialled ≤${SPEED_TO_LEAD_MINUTES}m` },
+  late: { dot: 'bg-yellow border-yellow', label: 'dialled late' },
+  never: { dot: 'bg-red border-red', label: 'never phoned' },
+  selfBooked: { dot: 'bg-fg-dim border-fg-dim', label: 'paid before a call, not counted' },
+  meeting: { dot: 'bg-surface border-secondary', label: 'in a meeting, not measured' },
+  break: { dot: 'bg-surface border-fg-muted', label: 'on a break, not measured' },
+};
+
+function Schedule({ schedule, clients }: { schedule: SetterSchedule; clients: ClientOption[] }) {
+  const byId = useMemo(() => new Map(clients.map(c => [c.client_id, c])), [clients]);
+  const today = londonToday();
+  // The 'now' line is drawn after mount only, so the server and browser render the same page.
+  const [now, setNow] = useState<string | null>(null);
+  useEffect(() => {
+    const tick = () => setNow(new Date().toISOString());
+    tick();
+    const t = setInterval(tick, 60_000);
+    return () => clearInterval(t);
+  }, []);
+
+  // Mondays of every week the range touches; open on the week holding today (or the last one).
+  const weeks = useMemo(() => [...new Set(schedule.days.map(d => mondayOf(d.date)))], [schedule.days]);
+  const [wi, setWi] = useState(() => { const i = weeks.indexOf(mondayOf(today)); return i >= 0 ? i : weeks.length - 1; });
+  const week = weeks[Math.min(Math.max(wi, 0), weeks.length - 1)];
+
+  const allMeetings = schedule.days.flatMap(d => d.meetings.map(m => ({ date: d.date, ...m, mins: toMin(m.end) - toMin(m.start) })));
+  const meetingMins = allMeetings.reduce((n, m) => n + m.mins, 0);
+  const inMeeting = schedule.leads.filter(l => l.outcome === 'meeting');
+  const onBreak = schedule.leads.filter(l => l.outcome === 'break');
+
+  if (!week) return <p className="text-sm text-fg-dim">No days in this range.</p>;
+
+  // The week's days: Mon–Fri, plus a weekend day only if something happened on it.
+  const dayMap = new Map(schedule.days.map(d => [d.date, d]));
+  const leadsByDay = new Map<string, ScheduleLead[]>();
+  for (const l of schedule.leads) leadsByDay.set(l.day, [...(leadsByDay.get(l.day) ?? []), l]);
+  const cols: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(Date.parse(`${week}T12:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10);
+    const sd = dayMap.get(d);
+    const busy = !!(sd?.shift || sd?.meetings.length || leadsByDay.get(d)?.length);
+    if (i < 5 || busy) cols.push(d);
+  }
+
+  // Hours shown: 08:00–19:00, widened to fit anything earlier or later that week.
+  const marks = cols.flatMap(d => {
+    const sd = dayMap.get(d);
+    return [
+      ...(sd?.shift ? [toMin(sd.shift.start), toMin(sd.shift.end)] : []),
+      ...(sd?.meetings ?? []).flatMap(m => [toMin(m.start), toMin(m.end)]),
+      ...(sd?.breaks ?? []).flatMap(b => [toMin(b.start), toMin(b.end)]),
+      ...(leadsByDay.get(d) ?? []).map(l => toMin(l.time)),
+    ];
+  });
+  const h0 = Math.min(8, ...marks.map(m => Math.floor(m / 60)));
+  const h1 = Math.max(19, ...marks.map(m => Math.ceil(m / 60)));
+  const hours = Array.from({ length: h1 - h0 }, (_, i) => h0 + i);
+  const y = (hhmm: string) => ((toMin(hhmm) - h0 * 60) / 60) * HOUR_PX;
+  const span = (a: string, b: string) => Math.max(14, ((toMin(b) - toMin(a)) / 60) * HOUR_PX);
+  const nowMin = now ? fmtClock(now) : null;
+  const weekEnd = cols[cols.length - 1];
+
+  return (
+    <>
+      <section aria-label="Schedule summary" className="rounded-2xl border border-border bg-surface p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <dl className="grid grid-cols-2 gap-x-10 gap-y-3 sm:grid-cols-4">
+            <Stat label="Meetings" value={allMeetings.length} dot="bg-secondary" />
+            <div>
+              <dt className="text-[11px] text-fg-muted">Time in meetings</dt>
+              <dd className="mt-0.5 font-mono text-2xl font-semibold tabular-nums text-fg">{meetingMins ? durText(meetingMins) : '—'}</dd>
+            </div>
+            <Stat label="Leads during meetings" value={inMeeting.length} sub="not measured" />
+            <Stat label="Leads during breaks" value={onBreak.length} sub="not measured" />
+          </dl>
+          <span className={cn('inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-semibold', schedule.calendar ? 'bg-secondary/15 text-secondary' : 'bg-border text-fg-muted')}>
+            <CalendarDays size={12} /> {schedule.calendar ? 'Google Calendar connected' : 'No Google Calendar connected'}
+          </span>
+        </div>
+        <p className="mt-5 border-t border-border pt-3 text-xs text-fg-dim">
+          {schedule.calendar
+            ? 'Meetings come from her Google Calendar (busy times only, no titles). Leads that arrive during a meeting or a break are left out of Speed to Lead. The calendar refreshes every 10 minutes.'
+            : 'Breaks come from the Start of Day check-in through Viktor. Leads that arrive during a break are left out of Speed to Lead.'}
+        </p>
+      </section>
+
+      <section aria-label="Week calendar" className="rounded-2xl border border-border bg-surface">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
+          <div className="flex items-center gap-1">
+            <button type="button" onClick={() => setWi(i => Math.max(0, i - 1))} disabled={wi <= 0} aria-label="Previous week"
+              className="rounded-md p-1.5 text-fg-muted transition-colors hover:bg-surface-2 hover:text-fg disabled:opacity-30 disabled:hover:bg-transparent"><ChevronLeft size={16} /></button>
+            <button type="button" onClick={() => setWi(i => Math.min(weeks.length - 1, i + 1))} disabled={wi >= weeks.length - 1} aria-label="Next week"
+              className="rounded-md p-1.5 text-fg-muted transition-colors hover:bg-surface-2 hover:text-fg disabled:opacity-30 disabled:hover:bg-transparent"><ChevronRight size={16} /></button>
+            <h2 className="ml-2 text-sm font-semibold text-fg">{fmtShort(week)} – {fmtShort(weekEnd)}</h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-fg-muted">
+            <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm border-l-2 border-secondary bg-secondary/25" /> Meeting</span>
+            <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm bg-[repeating-linear-gradient(135deg,var(--color-border-strong)_0_3px,transparent_3px_6px)]" /> Break</span>
+            <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-sm bg-white/[0.05] ring-1 ring-border" /> Shift</span>
+            <span className="mx-1 h-3 w-px bg-border" />
+            {(['dialled', 'late', 'never', 'meeting'] as const).map(o => (
+              <span key={o} className="inline-flex items-center gap-1.5"><span className={cn('h-2.5 w-2.5 rounded-full border-2', LEAD_STYLE[o].dot)} /> {o === 'meeting' ? 'Lead, not measured' : LEAD_STYLE[o].label}</span>
+            ))}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <div className="grid min-w-[760px]" style={{ gridTemplateColumns: `52px repeat(${cols.length}, minmax(0, 1fr))` }}>
+            <div className="border-b border-border" />
+            {cols.map(d => {
+              const sd = dayMap.get(d);
+              const n = sd?.meetings.length ?? 0;
+              return (
+                <div key={d} className={cn('border-b border-l border-border px-3 py-2', d === today && 'bg-pink/[0.06]')}>
+                  <div className={cn('text-xs font-semibold', d === today ? 'text-pink' : 'text-fg')}>{fmtDay(d).replace(/ \w+$/, '')}</div>
+                  <div className="mt-0.5 truncate text-[10px] text-fg-dim">
+                    {!dayMap.has(d) ? 'Outside selected dates'
+                      : sd?.off ? 'Off'
+                      : sd?.shift ? `${sd.shift.start}–${sd.shift.end}${n ? ` · ${plural(n, 'meeting')}` : ''}`
+                      : n ? plural(n, 'meeting') : 'No check-in'}
+                  </div>
+                </div>
+              );
+            })}
+
+            <div className="relative" style={{ height: hours.length * HOUR_PX }}>
+              {hours.map(h => (
+                <span key={h} className="absolute right-2 -translate-y-1/2 font-mono text-[10px] tabular-nums text-fg-dim" style={{ top: (h - h0) * HOUR_PX }}>{h === h0 ? '' : `${String(h).padStart(2, '0')}:00`}</span>
+              ))}
+            </div>
+            {cols.map(d => {
+              const sd = dayMap.get(d);
+              const dayLeads = leadsByDay.get(d) ?? [];
+              let lastY = -100, lane = 0;
+              return (
+                <div key={d} className={cn('relative border-l border-border', !dayMap.has(d) && 'bg-bg/40', d === today && 'bg-pink/[0.03]')} style={{ height: hours.length * HOUR_PX }}>
+                  {hours.map(h => <div key={h} className="absolute inset-x-0 border-t border-border/40" style={{ top: (h - h0) * HOUR_PX }} />)}
+                  {sd?.shift && (
+                    <div className="absolute inset-x-1 rounded-md bg-white/[0.035] ring-1 ring-inset ring-border" style={{ top: y(sd.shift.start), height: span(sd.shift.start, sd.shift.end) }}>
+                      {toMin(sd.shift.start) < toMin(SPEED_DAY_START) && toMin(sd.shift.end) > toMin(SPEED_DAY_START) && (
+                        <Tooltip always label={`Speed to Lead is measured from ${SPEED_DAY_START}`} className="absolute inset-x-0 border-t border-dashed border-fg-dim/50" style={{ top: y(SPEED_DAY_START) - y(sd.shift.start) }}><span /></Tooltip>
+                      )}
+                    </div>
+                  )}
+                  {sd?.breaks.map(b => (
+                    <Tooltip key={`b${b.start}`} always label={`Break ${b.start}–${b.end}`}
+                      className="absolute inset-x-2 overflow-hidden rounded bg-[repeating-linear-gradient(135deg,var(--color-border-strong)_0_3px,transparent_3px_6px)] px-1.5 py-0.5 text-[10px] font-medium text-fg-muted"
+                      style={{ top: y(b.start), height: span(b.start, b.end) }}>Break</Tooltip>
+                  ))}
+                  {sd?.meetings.map(m => (
+                    <Tooltip key={`m${m.start}`} always label={`Meeting ${m.start}–${m.end} (${durText(toMin(m.end) - toMin(m.start))})`}
+                      className="absolute left-2 right-6 overflow-hidden rounded border-l-2 border-secondary bg-secondary/20 px-1.5 py-0.5 text-[10px] leading-tight text-fg"
+                      style={{ top: y(m.start), height: span(m.start, m.end) }}>
+                      <span className="font-semibold">Meeting</span>
+                      {toMin(m.end) - toMin(m.start) >= 30 && <span className="block font-mono text-fg-muted">{m.start}–{m.end}</span>}
+                    </Tooltip>
+                  ))}
+                  {dayLeads.map(l => {
+                    const top = y(l.time);
+                    lane = top - lastY < 10 ? lane + 1 : 0;
+                    lastY = top;
+                    const c = byId.get(l.client_id);
+                    const st = LEAD_STYLE[l.outcome];
+                    return (
+                      <a key={l.source_id} href={ghlContact(l.client_id, l.source_id)} target="_blank" rel="noreferrer"
+                        className="absolute z-10 -translate-y-1/2" style={{ top, right: 6 + lane * 12 }}>
+                        <Tooltip always label={`${l.time} · ${l.name}${c ? ` · ${c.client_name}` : ''} · ${st.label}${l.minsToDial != null ? ` (${l.minsToDial}m)` : ''}`}>
+                          <span className={cn('block h-2.5 w-2.5 rounded-full border-2 ring-2 ring-surface transition-transform hover:scale-150', st.dot)} />
+                        </Tooltip>
+                      </a>
+                    );
+                  })}
+                  {d === today && nowMin && toMin(nowMin) >= h0 * 60 && toMin(nowMin) <= h1 * 60 && (
+                    <div className="pointer-events-none absolute inset-x-0 z-20 border-t-2 border-pink" style={{ top: y(nowMin) }}>
+                      <span className="absolute -left-1 -top-[5px] h-2 w-2 rounded-full bg-pink" />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      <div className="grid gap-6 xl:grid-cols-2">
+        <section aria-label="Meetings" className="rounded-2xl border border-border bg-surface p-6">
+          <h2 className="inline-flex items-center gap-2 text-base font-bold text-fg"><CalendarDays size={16} className="text-secondary" /> Meetings</h2>
+          <p className="mt-0.5 text-xs text-fg-muted">From her Google Calendar, selected dates, newest first</p>
+          {allMeetings.length === 0 ? (
+            <p className="mt-4 text-xs text-fg-dim">{schedule.calendar ? 'No meetings in this range.' : 'Her Google Calendar isn’t connected.'}</p>
+          ) : (
+            <ul className="mt-4 max-h-80 divide-y divide-border/60 overflow-y-auto pr-1 text-sm">
+              {[...allMeetings].reverse().map(m => (
+                <li key={`${m.date}${m.start}`} className="flex items-center justify-between gap-3 py-2">
+                  <span className="text-fg">{fmtDay(m.date)}</span>
+                  <span className="font-mono tabular-nums text-fg-muted">{m.start}–{m.end} <span className="ml-2 inline-block w-14 text-right text-fg-dim">{durText(m.mins)}</span></span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section aria-label="Leads not measured" className="rounded-2xl border border-border bg-surface p-6">
+          <h2 className="text-base font-bold text-fg">Leads not measured</h2>
+          <p className="mt-0.5 text-xs text-fg-muted">Arrived while she was in a meeting or on a break</p>
+          {inMeeting.length + onBreak.length === 0 ? (
+            <p className="mt-4 text-xs text-fg-dim">None in this range.</p>
+          ) : (
+            <ul className="mt-4 max-h-80 divide-y divide-border/60 overflow-y-auto pr-1 text-sm">
+              {[...inMeeting, ...onBreak].sort((a, b) => b.day.localeCompare(a.day) || b.time.localeCompare(a.time)).map(l => {
+                const c = byId.get(l.client_id);
+                return (
+                  <li key={l.source_id} className="flex items-center justify-between gap-3 py-2">
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      {c && <Badge c={c} />}
+                      <span className="min-w-0">
+                        <a href={ghlContact(l.client_id, l.source_id)} target="_blank" rel="noreferrer" className="block truncate font-medium text-fg hover:text-pink">{l.name}</a>
+                        <span className="block truncate text-[11px] text-fg-dim">{c?.client_name ?? ''}</span>
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-right">
+                      <span className="block font-mono text-xs tabular-nums text-fg-muted">{fmtShort(l.day)} · {l.time}</span>
+                      <span className={cn('text-[10px] font-semibold uppercase tracking-wide', l.outcome === 'meeting' ? 'text-secondary' : 'text-fg-dim')}>{l.outcome === 'meeting' ? 'In a meeting' : 'On a break'}</span>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      </div>
+    </>
   );
 }

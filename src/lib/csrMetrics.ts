@@ -132,8 +132,12 @@ export type LeadEval = {
 
 type ClientAssign = { client_id: string; csr: string | null };
 
-// Evaluate every measurable new lead for the given clients in range.
-export async function evaluateLeads(clients: ClientAssign[], range: DateRange): Promise<LeadEval[]> {
+// A lead left out because it arrived while its setter was on a break or in a meeting.
+export type ExcusedLead = { client_id: string; source_id: string; name: string; arrivedAt: string; day: string; csr: string; reason: 'break' | 'meeting' };
+
+// Evaluate every measurable new lead for the given clients in range. Pass `excused` to also
+// collect the leads left out because their setter was on a break or in a meeting.
+export async function evaluateLeads(clients: ClientAssign[], range: DateRange, excused?: ExcusedLead[]): Promise<LeadEval[]> {
   const ids = clients.map(c => c.client_id).filter(Boolean);
   if (ids.length === 0) return [];
   const assigned = new Map(clients.map(c => [c.client_id, c.csr]));
@@ -226,7 +230,15 @@ export async function evaluateLeads(clients: ClientAssign[], range: DateRange): 
     // meeting in her Google Calendar.
     const ownShift = own ? on.find(s => s.csr === own) : undefined;
     if (!own || !ownShift) continue;
-    if (ownShift.breaks.some(b => t >= b.start && t < b.end)) continue;
+    const onBreak = ownShift.breaks.find(b => t >= b.start && t < b.end);
+    if (onBreak) {
+      excused?.push({
+        client_id: l.location_id, source_id: l.source_id,
+        name: `${l.first_name ?? ''} ${l.last_name ?? ''}`.trim() || '(no name)',
+        arrivedAt: l.date_added, day, csr: own, reason: onBreak.meeting ? 'meeting' : 'break',
+      });
+      continue;
+    }
     const responsible = own;
 
     const mins = dial ? (Date.parse(dial.at) - Date.parse(l.date_added)) / 60000 : null;
@@ -474,4 +486,59 @@ export async function getSetterScorecard(clients: ClientAssign[], range: DateRan
       clients: clientRows, days,
     };
   }).sort((x, y) => y.leads - x.leads || x.csr.localeCompare(y.csr));
+}
+
+// ─── One setter's schedule: shifts, breaks, calendar meetings and leads, by day ──
+
+export type ScheduleDay = {
+  date: string;
+  shift: { start: string; end: string } | null; // null when off or no check-in
+  off: boolean;
+  breaks: ShiftBreak[];                          // reported breaks (lunch etc.)
+  meetings: ShiftBreak[];                        // from her Google Calendar
+};
+export type ScheduleLead = {
+  client_id: string;
+  source_id: string;
+  name: string;
+  day: string;
+  time: string;                                  // London HH:MM it arrived
+  outcome: 'dialled' | 'late' | 'never' | 'selfBooked' | 'meeting' | 'break';
+  minsToDial: number | null;
+};
+export type SetterSchedule = {
+  csr: string;
+  calendar: boolean;                             // her Google Calendar is connected
+  days: ScheduleDay[];                           // every day in the range, oldest first
+  leads: ScheduleLead[];
+};
+
+export async function getSetterSchedule(csr: string, clients: ClientAssign[], range: DateRange): Promise<SetterSchedule> {
+  const excused: ExcusedLead[] = [];
+  const [shifts, busy, leads] = await Promise.all([getShifts(range), getCalendarBusy(range), evaluateLeads(clients, range, excused)]);
+  const mine = new Map(shifts.filter(s => s.csr === csr).map(s => [s.date, s]));
+  const meetings = busy.get(csr) ?? [];
+  const days: ScheduleDay[] = [];
+  for (let d = range.since; d <= range.until; d = nextDay(d)) {
+    const s = mine.get(d);
+    days.push({
+      date: d,
+      shift: s && !s.off ? { start: s.start, end: s.end } : null,
+      off: !!s?.off,
+      breaks: (s?.breaks ?? []).filter(b => !b.meeting),
+      meetings: meetings.filter(m => m.date === d).map(m => ({ start: m.start, end: m.end, meeting: true })),
+    });
+  }
+  const out: ScheduleLead[] = [
+    ...leads.filter(l => l.responsible === csr).map(l => ({
+      client_id: l.client_id, source_id: l.source_id, name: l.name, day: l.day, time: londonClock(l.arrivedAt),
+      outcome: (l.selfBooked ? 'selfBooked' : l.attempted ? 'dialled' : l.firstDialBy ? 'late' : 'never') as ScheduleLead['outcome'],
+      minsToDial: l.minsToDial,
+    })),
+    ...excused.filter(e => e.csr === csr).map(e => ({
+      client_id: e.client_id, source_id: e.source_id, name: e.name, day: e.day, time: londonClock(e.arrivedAt),
+      outcome: e.reason, minsToDial: null,
+    })),
+  ].sort((a, b) => a.day.localeCompare(b.day) || a.time.localeCompare(b.time));
+  return { csr, calendar: busy.has(csr), days, leads: out };
 }
