@@ -749,6 +749,8 @@ export type FunnelMetrics = {
   // views stand in (set by applySplitTotals; opt-ins and deposits stay on GHL).
   lp_views_first_party?: boolean;
   meta: FunnelMeta | null;        // ad-side figures for the mapped campaigns; null when none are mapped
+  ads: FunnelAd[];                // the mapped campaigns' ads that ran in the range, or brought an opt-in
+  optins_no_ad: number;           // opt-ins whose GHL record carries no ad id (no UTMs)
   daily: FunnelDay[];             // one entry per day of the range, oldest first
 };
 
@@ -762,6 +764,23 @@ export type FunnelDay = { date: string; optins: number; deposits: number };
 // funnel's own GHL opt-ins and deposits (not Meta's pixel-reported leads), so they always
 // agree with the stage counts — and they stay on those GHL counts even when a split test
 // swaps the headline stages to first-party numbers, because spend covers every version.
+// One ad of the funnel's mapped campaigns. Opt-ins and deposits are GHL contacts whose UTM
+// custom fields carry this ad's id (utm_content), so they add up to at most the funnel's own.
+export type FunnelAd = {
+  ad_id: string;
+  name: string | null;
+  adset_name: string | null;
+  status: string | null;
+  thumbnail_url: string | null;
+  spend: number;
+  impressions: number;
+  link_clicks: number;
+  optins: number;
+  deposits: number;
+  ctr_pct: number | null;
+  cpl: number | null;
+};
+
 export type FunnelMeta = {
   spend: number;                  // £
   impressions: number;
@@ -780,18 +799,28 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
   // delivery for the Meta Ads panel.
   let lp_views: number | null = null;
   let ads: { spend: number; impressions: number; link_clicks: number } | null = null;
+  // Per-ad delivery for the Ads table.
+  const perAd = new Map<string, { spend: number; impressions: number; link_clicks: number }>();
   if (funnel.meta_campaign_ids.length > 0) {
-    type StatRow = { actions: unknown; spend_cents: number | null; impressions: number | null };
+    type StatRow = { ad_source_id: string | null; actions: unknown; spend_cents: number | null; impressions: number | null };
     const rows = await fetchAll<StatRow>(() =>
       supabase
         .from('meta_daily_stats')
-        .select('actions, spend_cents, impressions')
+        .select('ad_source_id, actions, spend_cents, impressions')
         .in('campaign_source_id', funnel.meta_campaign_ids)
         .gte('date', range.since)
         .lte('date', range.until)
         .order('date'),
     );
     lp_views = rows.reduce((s, r) => s + extractAction(r.actions, 'landing_page_view'), 0);
+    for (const r of rows) {
+      if (!r.ad_source_id) continue;
+      const a = perAd.get(r.ad_source_id) ?? { spend: 0, impressions: 0, link_clicks: 0 };
+      a.spend += (r.spend_cents ?? 0) / 100;
+      a.impressions += r.impressions ?? 0;
+      a.link_clicks += extractAction(r.actions, 'link_click');
+      perAd.set(r.ad_source_id, a);
+    }
     ads = {
       spend: rows.reduce((s, r) => s + (r.spend_cents ?? 0), 0) / 100,
       impressions: rows.reduce((s, r) => s + (r.impressions ?? 0), 0),
@@ -813,12 +842,29 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
     const day = iso.slice(0, 10);
     m.set(day, (m.get(day) ?? 0) + 1);
   };
+  // The campaigns' ads, so a contact's UTM custom field can be matched to one by value.
+  type AdInfo = { source_id: string; name: string | null; status: string | null; image_url: string | null; adset_source_id: string | null };
+  const adInfo = new Map<string, AdInfo>();
+  const adsetName = new Map<string, string | null>();
+  if (funnel.meta_campaign_ids.length > 0) {
+    const [adRows, setRows] = await Promise.all([
+      fetchAll<AdInfo>(() => supabase.from('meta_ads').select('source_id, name, status, image_url, adset_source_id').in('campaign_source_id', funnel.meta_campaign_ids).order('source_id')),
+      fetchAll<{ source_id: string; name: string | null }>(() => supabase.from('meta_adsets').select('source_id, name').in('campaign_source_id', funnel.meta_campaign_ids).order('source_id')),
+    ]);
+    for (const a of adRows) adInfo.set(a.source_id, a);
+    for (const s of setRows) adsetName.set(s.source_id, s.name);
+  }
+  const knownAds = new Set([...adInfo.keys(), ...perAd.keys()]);
+  const adOfContact = new Map<string, string>();   // GHL contact id → ad id
+  const optinsByAd = new Map<string, number>();
+  let optins_no_ad = 0;
+
   if (need.length > 0) {
-    type ContactRow = { tags: unknown; date_added: string | null; first_name: string | null; last_name: string | null; email: string | null; phone: string | null };
+    type ContactRow = { source_id: string; tags: unknown; date_added: string | null; first_name: string | null; last_name: string | null; email: string | null; phone: string | null; metadata: unknown };
     const contacts = await fetchAll<ContactRow>(() =>
       supabase
         .from('ghl_contacts')
-        .select('tags, date_added, first_name, last_name, email, phone')
+        .select('source_id, tags, date_added, first_name, last_name, email, phone, metadata')
         .eq('location_id', funnel.client_id)
         .gte('date_added', `${range.since}T00:00:00Z`)
         .lte('date_added', `${range.until}T23:59:59Z`)
@@ -826,7 +872,12 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
     );
     for (const c of contacts) {
       const t = Array.isArray(c.tags) ? c.tags.map(norm) : [];
-      if (need.every(w => t.includes(w)) && !isTestLead(c)) { optins++; bump(optinsByDay, c.date_added); }
+      if (need.every(w => t.includes(w)) && !isTestLead(c)) {
+        optins++; bump(optinsByDay, c.date_added);
+        const ad = knownAds.size ? matchAdId(c.metadata, knownAds) : null;
+        if (ad) { adOfContact.set(c.source_id, ad); optinsByAd.set(ad, (optinsByAd.get(ad) ?? 0) + 1); }
+        else optins_no_ad++;
+      }
     }
   }
 
@@ -840,6 +891,7 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
   //     them there's nothing to verify against and we'd risk counting other offers' phone
   //     deposits. Both sets dedupe together per contact.
   // A payment made by a test contact (testLeads.isTestLead) counts under neither kind.
+  const depositsByAd = new Map<string, number>();
   let deposits_direct = 0;   // paid on the funnel's own deposit page
   let deposits_setter = 0;   // paid via a setter/phone link, verified by opt-in tags
   // Trim on both sides — GHL payment-link names sometimes carry stray leading/trailing
@@ -880,7 +932,7 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
     // counted as a direct deposit (dedupe across both source kinds).
     const setterCounted = new Set<string>();
     const payers = Array.from(new Set([...directCounted, ...setterPending]));
-    type PayerRow = { source_id: string; tags: unknown; first_name: string | null; last_name: string | null; email: string | null; phone: string | null };
+    type PayerRow = { source_id: string; tags: unknown; first_name: string | null; last_name: string | null; email: string | null; phone: string | null; metadata: unknown };
     const payerRows: PayerRow[] = [];
     // Batched so a busy funnel's id list never outgrows the request URL.
     for (let i = 0; i < payers.length; i += 200) {
@@ -888,12 +940,16 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
       payerRows.push(...await fetchAll<PayerRow>(() =>
         supabase
           .from('ghl_contacts')
-          .select('source_id, tags, first_name, last_name, email, phone')
+          .select('source_id, tags, first_name, last_name, email, phone, metadata')
           .eq('location_id', funnel.client_id)
           .in('source_id', ids),
       ));
     }
     for (const c of payerRows) {
+      if (!adOfContact.has(c.source_id) && knownAds.size) {
+        const ad = matchAdId(c.metadata, knownAds);
+        if (ad) adOfContact.set(c.source_id, ad);
+      }
       if (isTestLead(c)) { directCounted.delete(c.source_id); continue; }
       if (directCounted.has(c.source_id) || !setterPending.has(c.source_id)) continue;
       const t = Array.isArray(c.tags) ? c.tags.map(norm) : [];
@@ -901,6 +957,10 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
     }
     deposits_direct = directCounted.size;
     deposits_setter = setterCounted.size;
+    for (const id of [...directCounted, ...setterCounted]) {
+      const ad = adOfContact.get(id);
+      if (ad) depositsByAd.set(ad, (depositsByAd.get(ad) ?? 0) + 1);
+    }
     for (const id of directCounted) bump(depositsByDay, directAt.get(id));
     for (const id of setterCounted) bump(depositsByDay, setterAt.get(id));
   }
@@ -924,10 +984,32 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
     cpl: per(ads.spend, optins),
     cost_per_deposit: per(ads.spend, deposits),
   };
+  // Every ad that spent in the range or brought an opt-in or deposit, best first.
+  const adList: FunnelAd[] = [...new Set([...perAd.keys(), ...optinsByAd.keys(), ...depositsByAd.keys()])].map(id => {
+    const d = perAd.get(id) ?? { spend: 0, impressions: 0, link_clicks: 0 };
+    const info = adInfo.get(id);
+    const o = optinsByAd.get(id) ?? 0;
+    return {
+      ad_id: id,
+      name: info?.name ?? null,
+      adset_name: info?.adset_source_id ? adsetName.get(info.adset_source_id) ?? null : null,
+      status: info?.status ?? null,
+      thumbnail_url: info?.image_url ?? null,
+      ...d,
+      spend: Math.round(d.spend * 100) / 100,
+      optins: o,
+      deposits: depositsByAd.get(id) ?? 0,
+      ctr_pct: rate(d.link_clicks, d.impressions),
+      cpl: per(d.spend, o),
+    };
+  }).sort((a, b) => b.deposits - a.deposits || b.optins - a.optins || b.spend - a.spend);
+
   return {
     funnel_id: funnel.id,
     funnel_name: funnel.name,
     client_id: funnel.client_id,
+    ads: adList,
+    optins_no_ad,
     lp_views,
     optins,
     deposits,

@@ -22,6 +22,7 @@ export type MetaSyncResult = {
   spend_gbp?: number;
   lp_views?: number;
   leads?: number;
+  ads?: number;
 };
 
 type MetaAction = { action_type: string; value: string };
@@ -140,8 +141,69 @@ export async function syncClientMeta(ghlLocationId: string): Promise<MetaSyncRes
     if (!cErr2) campaigns = campRows.length;
   }
 
+  // ── Ads + ad sets: names, status and creative for every ad that delivered in the window,
+  // so the funnel page can list a campaign's ads. Updated in place by source_id (the old
+  // pipeline stopped writing these in Aug 2026). Best-effort, like campaigns. ──
+  const ads = await syncAds(token, acct, client, ins.data, now).catch(() => 0);
+
   const spend_gbp = rows.reduce((s, r) => s + (r.spend_cents || 0), 0) / 100;
   const lp_views = ins.data.reduce((s, r) => s + actVal(r.actions, 'landing_page_view'), 0);
   const leads = rows.reduce((s, r) => s + (r.leads || 0), 0);
-  return { ok: true, days: BACKFILL_DAYS, statRows: rows.length, campaigns, spend_gbp, lp_views, leads };
+  return { ok: true, days: BACKFILL_DAYS, statRows: rows.length, campaigns, spend_gbp, lp_views, leads, ads };
+}
+
+type AdNode = {
+  id: string; name?: string; effective_status?: string; adset_id?: string; campaign_id?: string;
+  creative?: { id?: string; name?: string; title?: string; body?: string; thumbnail_url?: string; image_url?: string; object_type?: string };
+};
+type AdsetNode = { id: string; name?: string; effective_status?: string; campaign_id?: string };
+
+// Graph's ?ids= lookup, 50 ids a request. Returns whatever nodes came back.
+async function graphByIds<T>(ids: string[], fields: string, token: string): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const url = `${GRAPH}/?ids=${ids.slice(i, i + 50).join(',')}&fields=${encodeURIComponent(fields)}&access_token=${token}`;
+    const j = await graphGet<T>(url) as unknown as Record<string, T> & { error?: unknown };
+    if (j.error) continue;
+    out.push(...(Object.values(j) as T[]));
+  }
+  return out;
+}
+
+async function syncAds(
+  token: string, acct: string,
+  client: { client_name: string | null; ghl_location_id: string },
+  insights: Insight[], now: string,
+): Promise<number> {
+  const adIds = [...new Set(insights.map(r => r.ad_id).filter((x): x is string => !!x))];
+  const adsetIds = [...new Set(insights.map(r => r.adset_id).filter((x): x is string => !!x))];
+  const base = { account_source_id: acct, client_id: client.ghl_location_id, client_name: client.client_name, _synced_at: now };
+
+  const ads = await graphByIds<AdNode>(adIds, 'name,effective_status,adset_id,campaign_id,creative{id,name,title,body,thumbnail_url,image_url,object_type}', token);
+  const adRows = ads.filter(a => a?.id).map(a => ({
+    ...base,
+    source_id: a.id,
+    adset_source_id: a.adset_id ?? null,
+    campaign_source_id: a.campaign_id ?? null,
+    name: a.name ?? null,
+    status: a.effective_status ?? null,
+    creative_id: a.creative?.id ?? null,
+    creative_name: a.creative?.name ?? null,
+    headline: a.creative?.title ?? null,
+    primary_text: a.creative?.body ?? null,
+    image_url: a.creative?.thumbnail_url ?? a.creative?.image_url ?? null,
+    creative_media_type: a.creative?.object_type ?? null,
+  }));
+  const adsets = await graphByIds<AdsetNode>(adsetIds, 'name,effective_status,campaign_id', token);
+  const adsetRows = adsets.filter(a => a?.id).map(a => ({
+    ...base, source_id: a.id, campaign_source_id: a.campaign_id ?? null, name: a.name ?? null, status: a.effective_status ?? null,
+  }));
+
+  for (const [table, list] of [['meta_ads', adRows], ['meta_adsets', adsetRows]] as const) {
+    for (let i = 0; i < list.length; i += 500) {
+      const { error } = await supabaseAdmin.from(table).upsert(list.slice(i, i + 500), { onConflict: 'source_id' });
+      if (error) throw new Error(`${table}: ${error.message}`);
+    }
+  }
+  return adRows.length;
 }

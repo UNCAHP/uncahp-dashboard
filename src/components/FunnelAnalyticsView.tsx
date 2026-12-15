@@ -5,7 +5,7 @@ import { useNav } from '@/components/NavProgress';
 import { ExternalLink, FlaskConical, SplitSquareHorizontal, ChevronRight, ArrowDown, ArrowRight, ArrowLeft, Plus, Pencil, Archive, ArchiveRestore, Loader2, AlertTriangle, Search, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useConfirm } from '@/components/Confirm';
-import type { ClientOption, FunnelMetrics, FunnelMeta } from '@/lib/queries';
+import type { ClientOption, FunnelMetrics, FunnelMeta, FunnelAd } from '@/lib/queries';
 import type { AdminFunnel, FunnelPageLink } from '@/lib/funnelAdmin';
 import type { SplitTest } from '@/lib/splitTests';
 import { FunnelFormModal } from '@/components/FunnelsManager';
@@ -475,6 +475,8 @@ function MetricsPanel({ metrics: m, splitTest, clientName, logoUrl }: { metrics:
         {m.daily.length > 0 && <FunnelDailyChart days={m.daily} note={combined ? 'opt-in tags and payments in GHL' : undefined} />}
       </div>
 
+      {m.meta && m.ads.length > 0 && <FunnelAdsPanel ads={m.ads} noAd={m.optins_no_ad} optins={m.optins} />}
+
       {m.lp_views == null && !combined && (
         <div className="rounded-xl border border-yellow/30 bg-yellow/10 px-4 py-2.5 text-xs text-yellow">
           No Meta campaigns are mapped to this funnel, so LP views (and the rates based on them) can’t be calculated. Add campaigns under “Manage funnels”.
@@ -539,6 +541,71 @@ function MetaAdsPanel({ meta: a, campaigns }: { meta: FunnelMeta; campaigns: num
             <AdStat label="CPM" tip="Cost per 1,000 impressions." value={money(a.cpm)} />
           </div>
         </>
+      )}
+    </div>
+  );
+}
+
+// The mapped campaigns' ads, side by side: what each spent and which brought the opt-ins and
+// deposits. Results come from GHL — a contact counts for the ad whose id its UTM fields carry.
+function FunnelAdsPanel({ ads, noAd, optins }: { ads: FunnelAd[]; noAd: number; optins: number }) {
+  const money = (v: number | null) => formatGBP(v, { decimals: 2 });
+  const count = (v: number) => new Intl.NumberFormat('en-GB').format(v);
+  const best = Math.max(0, ...ads.map(a => a.optins));
+  return (
+    <div className="rounded-2xl border border-border bg-surface p-6">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="text-sm font-semibold text-fg">Ads <span className="ml-1 font-mono text-xs font-normal text-fg-dim">{ads.length}</span></div>
+        <div className="text-[11px] text-fg-dim">Opt-ins and deposits from GHL, matched to the ad by the lead&apos;s UTMs · selected dates</div>
+      </div>
+      <div className="mt-4 overflow-x-auto">
+        <table className="w-full min-w-[760px] text-sm">
+          <thead>
+            <tr className="border-b border-border text-left text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
+              <th className="pb-2 pr-3 font-semibold">Ad</th>
+              <th className="pb-2 pr-3 text-right font-semibold">Spent</th>
+              <th className="pb-2 pr-3 text-right font-semibold">Link clicks</th>
+              <th className="pb-2 pr-3 text-right font-semibold">CTR</th>
+              <th className="pb-2 pr-3 text-right font-semibold">Opt-ins</th>
+              <th className="pb-2 pr-3 text-right font-semibold">CPL</th>
+              <th className="pb-2 text-right font-semibold">Deposits</th>
+            </tr>
+          </thead>
+          <tbody>
+            {ads.map(a => (
+              <tr key={a.ad_id} className="border-b border-border/50 last:border-0">
+                <td className="py-2.5 pr-3">
+                  <div className="flex items-center gap-3">
+                    {a.thumbnail_url ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={a.thumbnail_url} alt="" className="h-10 w-10 shrink-0 rounded-lg border border-border object-cover" onError={e => { e.currentTarget.style.visibility = 'hidden'; }} />
+                    ) : (
+                      <div className="h-10 w-10 shrink-0 rounded-lg border border-border bg-surface-2" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', a.status === 'ACTIVE' ? 'bg-green' : 'bg-fg-dim')} title={a.status ? a.status.toLowerCase().replace(/_/g, ' ') : 'status unknown'} />
+                        <span className="truncate font-medium text-fg" title={a.name ?? a.ad_id}>{a.name ?? `Ad ${a.ad_id}`}</span>
+                      </div>
+                      <div className="truncate text-[11px] text-fg-dim">{a.adset_name ?? '—'}</div>
+                    </div>
+                  </div>
+                </td>
+                <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-fg">{money(a.spend)}</td>
+                <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-fg-muted">{count(a.link_clicks)}</td>
+                <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-fg-muted">{formatPercent(a.ctr_pct, 2)}</td>
+                <td className={cn('py-2.5 pr-3 text-right font-mono font-semibold tabular-nums', a.optins > 0 && a.optins === best ? 'text-pink' : a.optins > 0 ? 'text-fg' : 'text-fg-dim')}>{count(a.optins)}</td>
+                <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-fg-muted">{money(a.cpl)}</td>
+                <td className={cn('py-2.5 text-right font-mono font-semibold tabular-nums', a.deposits > 0 ? 'text-green' : 'text-fg-dim')}>{count(a.deposits)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {noAd > 0 && (
+        <p className="mt-3 text-[11px] text-fg-dim">
+          {noAd} of {optins} opt-in{optins === 1 ? '' : 's'} carr{noAd === 1 ? 'ies' : 'y'} no ad id in GHL (no UTMs), so {noAd === 1 ? "it isn't" : "they aren't"} in any ad&apos;s count.
+        </p>
       )}
     </div>
   );
