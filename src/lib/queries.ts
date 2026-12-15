@@ -771,6 +771,10 @@ export type FunnelAd = {
   name: string | null;
   adset_id: string | null;
   adset_name: string | null;
+  adset_status: string | null;
+  campaign_id: string | null;
+  campaign_name: string | null;
+  campaign_status: string | null;
   status: string | null;
   thumbnail_url: string | null;
   spend: number;
@@ -803,12 +807,13 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
   // Per-ad delivery for the Ads table.
   const perAd = new Map<string, { spend: number; impressions: number; link_clicks: number }>();
   const adsetOfAd = new Map<string, string>();   // from the stats, for ads not yet in meta_ads
+  const campaignOfAd = new Map<string, string>();
   if (funnel.meta_campaign_ids.length > 0) {
-    type StatRow = { ad_source_id: string | null; adset_source_id: string | null; actions: unknown; spend_cents: number | null; impressions: number | null };
+    type StatRow = { ad_source_id: string | null; adset_source_id: string | null; campaign_source_id: string | null; actions: unknown; spend_cents: number | null; impressions: number | null };
     const rows = await fetchAll<StatRow>(() =>
       supabase
         .from('meta_daily_stats')
-        .select('ad_source_id, adset_source_id, actions, spend_cents, impressions')
+        .select('ad_source_id, adset_source_id, campaign_source_id, actions, spend_cents, impressions')
         .in('campaign_source_id', funnel.meta_campaign_ids)
         .gte('date', range.since)
         .lte('date', range.until)
@@ -818,6 +823,7 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
     for (const r of rows) {
       if (!r.ad_source_id) continue;
       if (r.adset_source_id) adsetOfAd.set(r.ad_source_id, r.adset_source_id);
+      if (r.campaign_source_id) campaignOfAd.set(r.ad_source_id, r.campaign_source_id);
       const a = perAd.get(r.ad_source_id) ?? { spend: 0, impressions: 0, link_clicks: 0 };
       a.spend += (r.spend_cents ?? 0) / 100;
       a.impressions += r.impressions ?? 0;
@@ -848,14 +854,18 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
   // The campaigns' ads, so a contact's UTM custom field can be matched to one by value.
   type AdInfo = { source_id: string; name: string | null; status: string | null; image_url: string | null; adset_source_id: string | null };
   const adInfo = new Map<string, AdInfo>();
-  const adsetName = new Map<string, string | null>();
+  type Named = { source_id: string; name: string | null; status: string | null; campaign_source_id?: string | null };
+  const adsetInfo = new Map<string, Named>();
+  const campaignInfo = new Map<string, Named>();
   if (funnel.meta_campaign_ids.length > 0) {
-    const [adRows, setRows] = await Promise.all([
+    const [adRows, setRows, campRows] = await Promise.all([
       fetchAll<AdInfo>(() => supabase.from('meta_ads').select('source_id, name, status, image_url, adset_source_id').in('campaign_source_id', funnel.meta_campaign_ids).order('source_id')),
-      fetchAll<{ source_id: string; name: string | null }>(() => supabase.from('meta_adsets').select('source_id, name').in('campaign_source_id', funnel.meta_campaign_ids).order('source_id')),
+      fetchAll<Named>(() => supabase.from('meta_adsets').select('source_id, name, status, campaign_source_id').in('campaign_source_id', funnel.meta_campaign_ids).order('source_id')),
+      fetchAll<Named>(() => supabase.from('meta_campaigns').select('source_id, name, status').in('source_id', funnel.meta_campaign_ids).order('source_id')),
     ]);
     for (const a of adRows) adInfo.set(a.source_id, a);
-    for (const s of setRows) adsetName.set(s.source_id, s.name);
+    for (const s of setRows) adsetInfo.set(s.source_id, s);
+    for (const c of campRows) campaignInfo.set(c.source_id, c);
   }
   const knownAds = new Set([...adInfo.keys(), ...perAd.keys()]);
   const adOfContact = new Map<string, string>();   // GHL contact id → ad id
@@ -991,12 +1001,19 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
   const adList: FunnelAd[] = [...new Set([...perAd.keys(), ...optinsByAd.keys(), ...depositsByAd.keys()])].map(id => {
     const d = perAd.get(id) ?? { spend: 0, impressions: 0, link_clicks: 0 };
     const info = adInfo.get(id);
+    const setId = info?.adset_source_id ?? adsetOfAd.get(id) ?? null;
+    const set = setId ? adsetInfo.get(setId) : undefined;
+    const campId = set?.campaign_source_id ?? campaignOfAd.get(id) ?? null;
     const o = optinsByAd.get(id) ?? 0;
     return {
       ad_id: id,
       name: info?.name ?? null,
-      adset_id: info?.adset_source_id ?? adsetOfAd.get(id) ?? null,
-      adset_name: adsetName.get(info?.adset_source_id ?? adsetOfAd.get(id) ?? '') ?? null,
+      adset_id: setId,
+      adset_name: set?.name ?? null,
+      adset_status: set?.status ?? null,
+      campaign_id: campId,
+      campaign_name: campId ? campaignInfo.get(campId)?.name ?? null : null,
+      campaign_status: campId ? campaignInfo.get(campId)?.status ?? null : null,
       status: info?.status ?? null,
       thumbnail_url: info?.image_url ?? null,
       ...d,
