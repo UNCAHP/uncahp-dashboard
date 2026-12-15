@@ -769,6 +769,7 @@ export type FunnelDay = { date: string; optins: number; deposits: number };
 export type FunnelAd = {
   ad_id: string;
   name: string | null;
+  adset_id: string | null;
   adset_name: string | null;
   status: string | null;
   thumbnail_url: string | null;
@@ -801,12 +802,13 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
   let ads: { spend: number; impressions: number; link_clicks: number } | null = null;
   // Per-ad delivery for the Ads table.
   const perAd = new Map<string, { spend: number; impressions: number; link_clicks: number }>();
+  const adsetOfAd = new Map<string, string>();   // from the stats, for ads not yet in meta_ads
   if (funnel.meta_campaign_ids.length > 0) {
-    type StatRow = { ad_source_id: string | null; actions: unknown; spend_cents: number | null; impressions: number | null };
+    type StatRow = { ad_source_id: string | null; adset_source_id: string | null; actions: unknown; spend_cents: number | null; impressions: number | null };
     const rows = await fetchAll<StatRow>(() =>
       supabase
         .from('meta_daily_stats')
-        .select('ad_source_id, actions, spend_cents, impressions')
+        .select('ad_source_id, adset_source_id, actions, spend_cents, impressions')
         .in('campaign_source_id', funnel.meta_campaign_ids)
         .gte('date', range.since)
         .lte('date', range.until)
@@ -815,6 +817,7 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
     lp_views = rows.reduce((s, r) => s + extractAction(r.actions, 'landing_page_view'), 0);
     for (const r of rows) {
       if (!r.ad_source_id) continue;
+      if (r.adset_source_id) adsetOfAd.set(r.ad_source_id, r.adset_source_id);
       const a = perAd.get(r.ad_source_id) ?? { spend: 0, impressions: 0, link_clicks: 0 };
       a.spend += (r.spend_cents ?? 0) / 100;
       a.impressions += r.impressions ?? 0;
@@ -992,7 +995,8 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
     return {
       ad_id: id,
       name: info?.name ?? null,
-      adset_name: info?.adset_source_id ? adsetName.get(info.adset_source_id) ?? null : null,
+      adset_id: info?.adset_source_id ?? adsetOfAd.get(id) ?? null,
+      adset_name: adsetName.get(info?.adset_source_id ?? adsetOfAd.get(id) ?? '') ?? null,
       status: info?.status ?? null,
       thumbnail_url: info?.image_url ?? null,
       ...d,

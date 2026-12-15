@@ -546,23 +546,41 @@ function MetaAdsPanel({ meta: a, campaigns }: { meta: FunnelMeta; campaigns: num
   );
 }
 
-// The mapped campaigns' ads, side by side: what each spent and which brought the opt-ins and
-// deposits. Results come from GHL — a contact counts for the ad whose id its UTM fields carry.
+// The mapped campaigns' ads grouped by ad set, as in Ads Manager: each set's totals, then its
+// ads. Results come from GHL — a contact counts for the ad whose id its UTM fields carry.
+type AdTotals = Pick<FunnelAd, 'spend' | 'impressions' | 'link_clicks' | 'optins' | 'deposits'>;
 function FunnelAdsPanel({ ads, noAd, optins }: { ads: FunnelAd[]; noAd: number; optins: number }) {
-  const money = (v: number | null) => formatGBP(v, { decimals: 2 });
-  const count = (v: number) => new Intl.NumberFormat('en-GB').format(v);
+  const sets = (() => {
+    const by = new Map<string, { id: string; name: string | null; ads: FunnelAd[] }>();
+    for (const a of ads) {
+      const id = a.adset_id ?? 'none';
+      const g = by.get(id) ?? { id, name: a.adset_name, ads: [] };
+      g.name ??= a.adset_name;
+      g.ads.push(a);
+      by.set(id, g);
+    }
+    return [...by.values()].map(g => {
+      const t: AdTotals = { spend: 0, impressions: 0, link_clicks: 0, optins: 0, deposits: 0 };
+      for (const a of g.ads) { t.spend += a.spend; t.impressions += a.impressions; t.link_clicks += a.link_clicks; t.optins += a.optins; t.deposits += a.deposits; }
+      return { ...g, totals: t };
+    }).sort((a, b) => b.totals.deposits - a.totals.deposits || b.totals.optins - a.totals.optins || b.totals.spend - a.totals.spend);
+  })();
+  const [closed, setClosed] = useState<Set<string>>(new Set());
+  const toggle = (id: string) => setClosed(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const best = Math.max(0, ...ads.map(a => a.optins));
   return (
     <div className="rounded-2xl border border-border bg-surface p-6">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div className="text-sm font-semibold text-fg">Ads <span className="ml-1 font-mono text-xs font-normal text-fg-dim">{ads.length}</span></div>
+        <div className="text-sm font-semibold text-fg">
+          Ads <span className="ml-1 font-mono text-xs font-normal text-fg-dim">{ads.length} in {sets.length} ad set{sets.length === 1 ? '' : 's'}</span>
+        </div>
         <div className="text-[11px] text-fg-dim">Opt-ins and deposits from GHL, matched to the ad by the lead&apos;s UTMs · selected dates</div>
       </div>
       <div className="mt-4 overflow-x-auto">
         <table className="w-full min-w-[760px] text-sm">
           <thead>
             <tr className="border-b border-border text-left text-[10px] font-semibold uppercase tracking-wider text-fg-muted">
-              <th className="pb-2 pr-3 font-semibold">Ad</th>
+              <th className="pb-2 pr-3 font-semibold">Ad set / ad</th>
               <th className="pb-2 pr-3 text-right font-semibold">Spent</th>
               <th className="pb-2 pr-3 text-right font-semibold">Link clicks</th>
               <th className="pb-2 pr-3 text-right font-semibold">CTR</th>
@@ -571,35 +589,42 @@ function FunnelAdsPanel({ ads, noAd, optins }: { ads: FunnelAd[]; noAd: number; 
               <th className="pb-2 text-right font-semibold">Deposits</th>
             </tr>
           </thead>
-          <tbody>
-            {ads.map(a => (
-              <tr key={a.ad_id} className="border-b border-border/50 last:border-0">
-                <td className="py-2.5 pr-3">
-                  <div className="flex items-center gap-3">
-                    {a.thumbnail_url ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={a.thumbnail_url} alt="" className="h-10 w-10 shrink-0 rounded-lg border border-border object-cover" onError={e => { e.currentTarget.style.visibility = 'hidden'; }} />
-                    ) : (
-                      <div className="h-10 w-10 shrink-0 rounded-lg border border-border bg-surface-2" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', a.status === 'ACTIVE' ? 'bg-green' : 'bg-fg-dim')} title={a.status ? a.status.toLowerCase().replace(/_/g, ' ') : 'status unknown'} />
-                        <span className="truncate font-medium text-fg" title={a.name ?? a.ad_id}>{a.name ?? `Ad ${a.ad_id}`}</span>
-                      </div>
-                      <div className="truncate text-[11px] text-fg-dim">{a.adset_name ?? '—'}</div>
+          {sets.map(g => {
+            const open = !closed.has(g.id);
+            return (
+              <tbody key={g.id} className="border-b border-border last:border-0">
+                <tr className="cursor-pointer bg-surface-2/60 hover:bg-surface-2" onClick={() => toggle(g.id)}>
+                  <td className="py-2.5 pl-2 pr-3">
+                    <div className="flex items-center gap-2">
+                      <ChevronRight size={14} className={cn('shrink-0 text-fg-dim transition-transform', open && 'rotate-90')} />
+                      <span className="truncate font-semibold text-fg">{g.name ?? (g.id === 'none' ? 'Ad set unknown' : `Ad set ${g.id}`)}</span>
+                      <span className="shrink-0 text-[11px] text-fg-dim">{g.ads.length} ad{g.ads.length === 1 ? '' : 's'}</span>
                     </div>
-                  </div>
-                </td>
-                <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-fg">{money(a.spend)}</td>
-                <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-fg-muted">{count(a.link_clicks)}</td>
-                <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-fg-muted">{formatPercent(a.ctr_pct, 2)}</td>
-                <td className={cn('py-2.5 pr-3 text-right font-mono font-semibold tabular-nums', a.optins > 0 && a.optins === best ? 'text-pink' : a.optins > 0 ? 'text-fg' : 'text-fg-dim')}>{count(a.optins)}</td>
-                <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-fg-muted">{money(a.cpl)}</td>
-                <td className={cn('py-2.5 text-right font-mono font-semibold tabular-nums', a.deposits > 0 ? 'text-green' : 'text-fg-dim')}>{count(a.deposits)}</td>
-              </tr>
-            ))}
-          </tbody>
+                  </td>
+                  <AdCells t={g.totals} strong />
+                </tr>
+                {open && g.ads.map(a => (
+                  <tr key={a.ad_id} className="border-t border-border/50">
+                    <td className="py-2.5 pl-8 pr-3">
+                      <div className="flex items-center gap-3">
+                        {a.thumbnail_url ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={a.thumbnail_url} alt="" className="h-10 w-10 shrink-0 rounded-lg border border-border object-cover" onError={e => { e.currentTarget.style.visibility = 'hidden'; }} />
+                        ) : (
+                          <div className="h-10 w-10 shrink-0 rounded-lg border border-border bg-surface-2" />
+                        )}
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', a.status === 'ACTIVE' ? 'bg-green' : 'bg-fg-dim')} title={a.status ? a.status.toLowerCase().replace(/_/g, ' ') : 'status unknown'} />
+                          <span className="truncate font-medium text-fg" title={a.name ?? a.ad_id}>{a.name ?? `Ad ${a.ad_id}`}</span>
+                        </div>
+                      </div>
+                    </td>
+                    <AdCells t={a} best={best} />
+                  </tr>
+                ))}
+              </tbody>
+            );
+          })}
         </table>
       </div>
       {noAd > 0 && (
@@ -608,6 +633,25 @@ function FunnelAdsPanel({ ads, noAd, optins }: { ads: FunnelAd[]; noAd: number; 
         </p>
       )}
     </div>
+  );
+}
+
+// The six figure cells of an ad or ad-set row. `best` highlights the top ad's opt-ins.
+function AdCells({ t, strong, best }: { t: AdTotals; strong?: boolean; best?: number }) {
+  const money = (v: number | null) => formatGBP(v, { decimals: 2 });
+  const count = (v: number) => new Intl.NumberFormat('en-GB').format(v);
+  const ctr = t.impressions > 0 ? (100 * t.link_clicks) / t.impressions : null;
+  const cpl = t.optins > 0 ? t.spend / t.optins : null;
+  const cell = 'py-2.5 pr-3 text-right font-mono tabular-nums';
+  return (
+    <>
+      <td className={cn(cell, 'text-fg', strong && 'font-semibold')}>{money(t.spend)}</td>
+      <td className={cn(cell, strong ? 'text-fg' : 'text-fg-muted')}>{count(t.link_clicks)}</td>
+      <td className={cn(cell, strong ? 'text-fg' : 'text-fg-muted')}>{formatPercent(ctr, 2)}</td>
+      <td className={cn(cell, 'font-semibold', t.optins === 0 ? 'text-fg-dim' : !strong && t.optins === best ? 'text-pink' : 'text-fg')}>{count(t.optins)}</td>
+      <td className={cn(cell, strong ? 'text-fg' : 'text-fg-muted')}>{money(cpl)}</td>
+      <td className={cn(cell, 'pr-0 font-semibold', t.deposits > 0 ? 'text-green' : 'text-fg-dim')}>{count(t.deposits)}</td>
+    </>
   );
 }
 
