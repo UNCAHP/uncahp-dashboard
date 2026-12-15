@@ -745,6 +745,9 @@ export type FunnelMetrics = {
   deposit_sources: string[];
   setter_sources: string[];
   meta_campaign_count: number;
+  // True when Meta reported no LP views for a tracked funnel and the funnel's own first-party
+  // views stand in (set by applySplitTotals; opt-ins and deposits stay on GHL).
+  lp_views_first_party?: boolean;
   meta: FunnelMeta | null;        // ad-side figures for the mapped campaigns; null when none are mapped
   daily: FunnelDay[];             // one entry per day of the range, oldest first
 };

@@ -369,7 +369,7 @@ function FunnelSummaryCard({ m, client, mode, combined, onClick }: { m: FunnelMe
               ) : null}
             </div>
             <div className="mt-0.5 text-[11px] text-fg-dim">
-              {combined ? (combined.winner ? `First-party · ${combined.winner}` : mode === 'test' ? 'First-party · all versions' : 'First-party tracking') : `${m.meta_campaign_count} campaign${m.meta_campaign_count === 1 ? '' : 's'}`} · {m.pages.length} page{m.pages.length === 1 ? '' : 's'}
+              {combined ? (combined.winner ? `First-party · ${combined.winner}` : mode === 'test' ? 'First-party · all versions' : 'First-party tracking') : `${m.meta_campaign_count} campaign${m.meta_campaign_count === 1 ? '' : 's'}${m.lp_views_first_party ? ' · first-party views' : ''}`} · {m.pages.length} page{m.pages.length === 1 ? '' : 's'}
             </div>
           </div>
         </div>
@@ -420,7 +420,7 @@ function MetricsPanel({ metrics: m, splitTest, clientName, logoUrl }: { metrics:
   const fpCaption = !combined ? '' : combined.winner ? `first-party · ${combined.winner}` : isTest ? `first-party · ${combined.versions} versions combined` : 'first-party tracking';
 
   const stages: Stage[] = [
-    { key: 'lpv', label: 'LP Views', icon: STAGE_ICONS.views, value: m.lp_views, caption: combined ? fpCaption : m.meta_campaign_count ? `${m.meta_campaign_count} campaign${m.meta_campaign_count === 1 ? '' : 's'}` : 'No campaigns mapped' },
+    { key: 'lpv', label: 'LP Views', icon: STAGE_ICONS.views, value: m.lp_views, caption: combined ? fpCaption : m.lp_views_first_party ? 'first-party · Meta reports none' : m.meta_campaign_count ? `${m.meta_campaign_count} campaign${m.meta_campaign_count === 1 ? '' : 's'}` : 'No campaigns mapped' },
     { key: 'opt', label: 'Opt-ins', icon: STAGE_ICONS.optins, value: m.optins, caption: combined ? fpCaption : m.optin_tags.length ? m.optin_tags.join(' · ') : 'No opt-in tags' },
     { key: 'dep', label: 'Deposits', icon: STAGE_ICONS.deposits, value: m.deposits, caption: combined ? fpCaption : depositCaption,
       breakdown: m.setter_sources.length > 0 ? [{ label: 'Funnel', value: m.deposits_direct }, { label: 'Phone', value: m.deposits_setter }] : undefined },

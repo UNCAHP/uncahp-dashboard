@@ -20,6 +20,8 @@ import { rejectUnlessReader } from '@/lib/apiAuth';
 //                all the funnel's opt-in tags; deposits from GHL payments.
 //   first_party  the funnel's own page tracking (a split test, or a funnel with no Meta
 //                campaigns mapped). `winner` names the version shown once a test is decided.
+//   meta_ghl_first_party_views  as meta_ghl, but Meta reported no LP views (restricted
+//                attribution) so lp_views are the funnel's own first-party views.
 // `meta` is the ad side (spend, CPL, cost per deposit...) and is null when no campaigns are
 // mapped. Its cost-per figures always divide by the GHL opt-ins and deposits (`ghl`).
 
@@ -71,7 +73,7 @@ export async function GET(req: Request) {
       client_id: f.client_id,
       client_name: clientName.get(f.client_id) ?? null,
       status: f.status,
-      source: fp ? 'first_party' : 'meta_ghl',
+      source: fp ? 'first_party' : m.lp_views_first_party ? 'meta_ghl_first_party_views' : 'meta_ghl',
       winner: fp?.winner ?? null,
       lp_views: m.lp_views,
       optins: m.optins,

@@ -30,10 +30,22 @@ export function splitTotals(test: SplitTest | null | undefined, metaCampaigns: n
   return { views: r.views, optins: r.optins, deposits: r.deposits, versions: test.variants.length, winner: null as string | null };
 }
 
+// Meta reports no landing page views for a tracked funnel (its attribution is restricted, or
+// the pixel isn't firing): the funnel's own first-party views stand in for that one stage.
+// Opt-ins and deposits stay on GHL, which Meta's restriction doesn't touch.
+export function firstPartyLpViews(test: SplitTest | null | undefined, m: Pick<FunnelMetrics, 'lp_views' | 'meta_campaign_count'>): number | null {
+  if (!test || test.mode !== 'measure' || m.meta_campaign_count === 0 || (m.lp_views ?? 0) > 0) return null;
+  const views = test.ranged ? test.ranged.views : test.totalViews;
+  return views > 0 ? views : null;
+}
+
 export function applySplitTotals(m: FunnelMetrics, test?: SplitTest): FunnelMetrics {
   const t = splitTotals(test, m.meta_campaign_count);
-  if (!t) return m;
   const rate = (num: number, den: number) => (den > 0 ? Math.round((num / den) * 1000) / 10 : null);
+  if (!t) {
+    const views = firstPartyLpViews(test, m);
+    return views == null ? m : { ...m, lp_views: views, lp_views_first_party: true, optin_rate_pct: rate(m.optins, views) };
+  }
   return {
     ...m,
     lp_views: t.views,
