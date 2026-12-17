@@ -7,10 +7,11 @@ import { SPLIT_CONFIDENCE_TO_CALL, SPLIT_MIN_VIEWS_PER_VARIANT } from './optimis
 // leading variant and its closest rival on the primary metric.
 //
 // Two time frames on purpose:
-//   • the scoreboard (variants, confidence, winner) is ALL-TIME — a test is judged on its
-//     whole sample, and slicing it to a week would flip leaders and un-call winners;
+//   • the verdict (leader, confidence, winner) is ALL-TIME — a test is judged on its whole
+//     sample, and slicing it to a week would flip leaders and un-call winners;
 //   • `ranged` is the same first-party counts inside the dashboard's date range — what the
-//     funnel's own stage numbers show, so they line up with the Meta/GHL figures beside them.
+//     funnel's own stage numbers and each version's flow in the split test panel show, so
+//     they line up with the Meta/GHL figures beside them.
 
 export type VariantStat = {
   key: string;

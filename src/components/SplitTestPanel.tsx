@@ -18,12 +18,29 @@ const fmtDate = (iso: string): string => {
   return `${d} ${MONTHS[m - 1]} ${y}`;
 };
 
-export function SplitTestPanel({ test, baseUrl }: { test: SplitTest; baseUrl: string }) {
+// A version's counts inside the dashboard's date range, with its rates worked out from them.
+// Falls back to the whole history if the loader gave no range.
+function inRange(v: VariantStat, ranged: SplitTest['ranged']): VariantStat {
+  if (!ranged) return v;
+  const { views, optins, deposits } = ranged.byVariant[v.key] ?? { views: 0, optins: 0, deposits: 0 };
+  return { ...v, views, optins, deposits, optinRate: views ? optins / views : null, depositRate: optins ? deposits / optins : null };
+}
+
+// Each version's numbers follow the date range. The verdict and the declared winner don't:
+// they're judged on the whole test (see splitTests.ts), and the panel says so.
+export function SplitTestPanel({ test, baseUrl, since, until }: { test: SplitTest; baseUrl: string; since: string; until: string }) {
   const primaryLabel = test.primaryMetric === 'deposit' ? 'deposit' : 'opt-in';
   const leader = test.variants.find(v => v.key === test.leaderKey);
   const winner = test.winnerKey ? test.variants.find(v => v.key === test.winnerKey) : undefined;
   const decided = test.status === 'decided' && !!winner;
   const hasData = test.totalViews > 0;
+  const shown = test.variants.map(v => inRange(v, test.ranged));
+  const shownWinner = winner && inRange(winner, test.ranged);
+  const visitors = shown.reduce((s, v) => s + v.views, 0);
+  const rangeLabel = !test.ranged ? 'all time' : since === until ? fmtDate(since) : `${fmtDate(since)} – ${fmtDate(until)}`;
+  const visible = decided && shownWinner ? [shownWinner] : shown;
+  const emptyRange = hasData && visible.every(v => v.views + v.optins + v.deposits === 0);
+  const beforeTracking = !!test.firstEventAt && until < test.firstEventAt.slice(0, 10);
 
   return (
     <div className="rounded-2xl border border-border bg-surface p-6">
@@ -34,19 +51,28 @@ export function SplitTestPanel({ test, baseUrl }: { test: SplitTest; baseUrl: st
             <div className="text-sm font-semibold text-fg">Split test</div>
             <div className="text-[11px] text-fg-dim">{decided
               ? 'Winner declared'
-              : `${formatNumber(test.totalViews)} ${test.totalViews === 1 ? 'visitor' : 'visitors'} · comparing ${primaryLabel} rate`}{test.firstEventAt && ` · full history since ${fmtDate(test.firstEventAt)}, not date filtered`}</div>
+              : `${formatNumber(visitors)} ${visitors === 1 ? 'visitor' : 'visitors'} · comparing ${primaryLabel} rate`} · {rangeLabel}{test.firstEventAt && ` · tracking since ${fmtDate(test.firstEventAt)}`}</div>
           </div>
         </div>
         {decided ? <DecidedControl funnelId={test.funnelId} /> : <StatusControl funnelId={test.funnelId} status={test.status} />}
       </div>
 
-      {decided && winner ? (
-        <DecidedFlow test={test} winner={winner} primaryLabel={primaryLabel} />
+      {emptyRange && (
+        <div className="mb-4 flex items-start gap-2 rounded-lg border border-border bg-bg px-3.5 py-2.5 text-xs text-fg-muted">
+          <Info size={15} className="mt-px shrink-0" />
+          <span>{beforeTracking
+            ? `These dates are before tracking started on ${fmtDate(test.firstEventAt!)}, so nothing was being recorded yet.`
+            : 'No visits recorded in these dates.'}</span>
+        </div>
+      )}
+
+      {decided && shownWinner ? (
+        <DecidedFlow test={test} winner={shownWinner} primaryLabel={primaryLabel} />
       ) : hasData ? (
         <>
           <Verdict test={test} leader={leader} primaryLabel={primaryLabel} />
           <div className="mt-4 space-y-3">
-            {test.variants.map(v => (
+            {shown.map(v => (
               <VersionColumn
                 key={v.key}
                 v={v}
@@ -91,7 +117,7 @@ function DecidedFlow({ test, winner, primaryLabel }: { test: SplitTest; winner: 
           <div className="min-w-0 flex-1">
             <div className="text-sm text-green"><span className="font-bold">{winner.label} won</span></div>
             <div className="mt-0.5 text-xs text-green/90">
-              {test.upliftPct != null && test.upliftPct > 0 ? <>{formatPercent(test.upliftPct, 0)} higher {primaryLabel} rate · </> : null}
+              {test.upliftPct != null && test.upliftPct > 0 ? <>{formatPercent(test.upliftPct, 0)} higher {primaryLabel} rate over the full test · </> : null}
               this version is your funnel now
             </div>
           </div>
@@ -110,8 +136,8 @@ function DecidedFlow({ test, winner, primaryLabel }: { test: SplitTest; winner: 
 function variantStages(v: VariantStat): Stage[] {
   return [
     { key: 'views', label: 'Views', icon: STAGE_ICONS.views, value: v.views, caption: 'first-party · landing page' },
-    { key: 'optins', label: 'Opt-ins', icon: STAGE_ICONS.optins, value: v.optins, caption: v.optinRate != null ? `${formatPercent(v.optinRate * 100, 1)} of views` : 'No views yet' },
-    { key: 'deposits', label: 'Deposits', icon: STAGE_ICONS.deposits, value: v.deposits, caption: v.depositRate != null ? `${formatPercent(v.depositRate * 100, 1)} of opt-ins` : 'No opt-ins yet' },
+    { key: 'optins', label: 'Opt-ins', icon: STAGE_ICONS.optins, value: v.optins, caption: v.optinRate != null ? `${formatPercent(v.optinRate * 100, 1)} of views` : 'No views' },
+    { key: 'deposits', label: 'Deposits', icon: STAGE_ICONS.deposits, value: v.deposits, caption: v.depositRate != null ? `${formatPercent(v.depositRate * 100, 1)} of opt-ins` : 'No opt-ins' },
   ];
 }
 
@@ -207,6 +233,7 @@ function Verdict({ test, leader, primaryLabel }: { test: SplitTest; leader?: Var
         </div>
       </div>
       <ConfidenceMeter pct={test.confidencePct} tone={tone} />
+      <div className="mt-2 text-[11px] text-fg-dim">Judged on the full test ({formatNumber(test.totalViews)} {test.totalViews === 1 ? 'visitor' : 'visitors'}{test.firstEventAt && ` since ${fmtDate(test.firstEventAt)}`}), whatever dates are picked.</div>
     </div>
   );
 }
@@ -242,7 +269,7 @@ function VersionColumn({ v, funnelId, isWinner, isLeader, recommended }: { v: Va
           {isWinner ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-green/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-green"><Trophy size={11} /> Winner</span>
           ) : isLeader ? (
-            <span className="rounded-full bg-border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-fg-dim">Leading</span>
+            <span className="rounded-full bg-border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-fg-dim">Leading overall</span>
           ) : null}
         </div>
         <DeclareButton funnelId={funnelId} variantKey={v.key} variantLabel={v.label} recommended={recommended} />

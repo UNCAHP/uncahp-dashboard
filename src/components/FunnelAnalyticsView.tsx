@@ -140,7 +140,7 @@ export function FunnelAnalyticsView({
           <MetricsPanel metrics={detail} splitTest={selectedTest} clientName={clientInfo.get(detail.client_id)?.client_name ?? ''} logoUrl={clientInfo.get(detail.client_id)?.logo_url ?? null} />
           {selectedTest ? (
             selectedTest.mode === 'test'
-              ? <SplitTestPanel test={selectedTest} baseUrl={baseUrl} />
+              ? <SplitTestPanel test={selectedTest} baseUrl={baseUrl} since={since} until={until} />
               : <TrackingPanel test={selectedTest} baseUrl={baseUrl} metaLpViews={detail?.lp_views ?? null} primary={detail.meta_campaign_count === 0} since={since} until={until} />
           ) : selectedAdmin ? (
             <SplitTestSetupCTA onSetup={() => setEditing(selectedAdmin)} />
@@ -460,9 +460,9 @@ function MetricsPanel({ metrics: m, splitTest, clientName, logoUrl }: { metrics:
           <div className="mb-4 flex items-center gap-2 text-[11px] text-fg-dim">
             <SplitSquareHorizontal size={13} className="text-pink" />
             {combined.winner
-              ? <>First-party tracking for the selected dates, showing the winning version <span className="font-semibold text-fg">{combined.winner}</span> only. The split test below keeps its full history.</>
+              ? <>First-party tracking for the selected dates, showing the winning version <span className="font-semibold text-fg">{combined.winner}</span> only. The split test below follows the same dates.</>
               : isTest
-              ? 'First-party tracking for the selected dates, all versions combined. The split test below is judged on its full history.'
+              ? 'First-party tracking for the selected dates, all versions combined. The split test below shows each version for the same dates; its verdict uses the full test.'
               : 'First-party tracking for the selected dates. No Meta campaigns are mapped to this funnel, so these are recorded directly from its pages.'}
           </div>
         )}
