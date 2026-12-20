@@ -200,7 +200,8 @@ async function MainContent({ params, clients, user }: { params: SearchParams; cl
   const funnelsToShow = view === 'funnel'
     ? (selectedFunnel ? [selectedFunnel] : (funnelClientId ? clientFunnels : statusFunnels))
     : [];
-  const funnelMetricsList = await Promise.all(funnelsToShow.map(f => getFunnelMetrics(f, range)));
+  const b2bClients = new Set(clients.filter(c => c.segment === 'b2b').map(c => c.client_id));
+  const funnelMetricsList = await Promise.all(funnelsToShow.map(f => getFunnelMetrics(f, range, { bookedCalls: b2bClients.has(f.client_id) })));
 
   // CSR Dashboard (the 'calls' view): the team and each setter, each with Bookings against
   // target and Speed to Lead, both opening a per-account breakdown. ?csr= picks whose

@@ -1,6 +1,12 @@
 import type { FunnelMetrics } from '@/lib/queries';
 import type { SplitTest } from '@/lib/splitTests';
 
+// What a funnel's last stage is called: deposits for clinics, booked calls for B2B funnels.
+export type ResultLabels = { one: string; many: string; title: string; rate: string };
+export const resultLabels = (bookedCalls: boolean): ResultLabels => bookedCalls
+  ? { one: 'booked call', many: 'booked calls', title: 'Booked calls', rate: 'Booking rate' }
+  : { one: 'deposit', many: 'deposits', title: 'Deposits', rate: 'Deposit rate' };
+
 // Which numbers are a funnel's headline stage counts. Shared by the Funnel Analytics page
 // and /api/funnel-analytics so the API always reports exactly what the dashboard shows.
 

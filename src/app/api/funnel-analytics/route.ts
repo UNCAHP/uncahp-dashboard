@@ -22,6 +22,8 @@ import { rejectUnlessReader } from '@/lib/apiAuth';
 //                campaigns mapped). `winner` names the version shown once a test is decided.
 //   meta_ghl_first_party_views  as meta_ghl, but Meta reported no LP views (restricted
 //                attribution) so lp_views are the funnel's own first-party views.
+// `deposits_are` says what a funnel's deposits count: 'payments', or 'booked_calls' for B2B
+// funnels (UNCAHP's own), where GHL deposits are opt-ins tagged as having booked a call.
 // `meta` is the ad side (spend, CPL, cost per deposit...) and is null when no campaigns are
 // mapped. Its cost-per figures always divide by the GHL opt-ins and deposits (`ghl`).
 
@@ -55,6 +57,7 @@ export async function GET(req: Request) {
 
   const [funnels, clients, tests] = await Promise.all([getAdminFunnels(), getClientList(), getSplitTests(range)]);
   const clientName = new Map(clients.map(c => [c.client_id, c.client_name]));
+  const b2bClients = new Set(clients.filter(c => c.segment === 'b2b').map(c => c.client_id));
   const testByFunnel = new Map(tests.map(t => [t.funnelId, t]));
 
   const chosen = funnels.filter(f =>
@@ -63,7 +66,7 @@ export async function GET(req: Request) {
   if (funnelFilter && chosen.length === 0) return Response.json({ ok: false, error: 'No funnel with that id' }, { status: 404 });
 
   const rows = await Promise.all(chosen.map(async f => {
-    const raw = await getFunnelMetrics(f, range);
+    const raw = await getFunnelMetrics(f, range, { bookedCalls: b2bClients.has(f.client_id) });
     const test = testByFunnel.get(f.id);
     const fp = splitTotals(test, raw.meta_campaign_count);
     const m = applySplitTotals(raw, test);
@@ -78,6 +81,7 @@ export async function GET(req: Request) {
       lp_views: m.lp_views,
       optins: m.optins,
       deposits: m.deposits,
+      deposits_are: m.booked_calls ? 'booked_calls' : 'payments',
       deposits_funnel: m.deposits_direct,
       deposits_phone: m.deposits_setter,
       optin_rate_pct: m.optin_rate_pct,              // opt-ins ÷ LP views

@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import type { FunnelDay } from '@/lib/queries';
+import type { ResultLabels } from '@/lib/funnelTotals';
 import { cn } from '@/lib/utils';
 
 // Opt-ins and deposits per day across the selected dates: two bars per day on one shared
@@ -19,7 +20,7 @@ function axis(max: number) {
   return { top: Math.ceil(max / step) * step, step };
 }
 
-export function FunnelDailyChart({ days, note }: { days: FunnelDay[]; note?: string }) {
+export function FunnelDailyChart({ days, result, note }: { days: FunnelDay[]; result: ResultLabels; note?: string }) {
   const [hover, setHover] = useState<number | null>(null);
   const totalOptins = days.reduce((s, d) => s + d.optins, 0);
   const totalDeposits = days.reduce((s, d) => s + d.deposits, 0);
@@ -33,17 +34,17 @@ export function FunnelDailyChart({ days, note }: { days: FunnelDay[]; note?: str
     <div className="flex h-full flex-col rounded-2xl border border-border bg-surface p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div className="text-sm font-semibold text-fg">Opt-ins and deposits by day</div>
+          <div className="text-sm font-semibold text-fg">Opt-ins and {result.many} by day</div>
           <div className="mt-0.5 text-[11px] text-fg-dim">{shown ? fmtDay(shown.date, true) : `${fmtDay(days[0].date)} to ${fmtDay(days[days.length - 1].date)}`}{!shown && note ? ` · ${note}` : ''}</div>
         </div>
         <div className="flex items-center gap-5">
           <Legend swatch="bg-pink" label="Opt-ins" value={shown ? shown.optins : totalOptins} />
-          <Legend swatch="bg-green" label="Deposits" value={shown ? shown.deposits : totalDeposits} />
+          <Legend swatch="bg-green" label={result.title} value={shown ? shown.deposits : totalDeposits} />
         </div>
       </div>
 
       {totalOptins + totalDeposits === 0 ? (
-        <p className="mt-6 text-sm text-fg-muted">No opt-ins or deposits in these dates.</p>
+        <p className="mt-6 text-sm text-fg-muted">No opt-ins or {result.many} in these dates.</p>
       ) : (
         // The plot grows to fill the card, so it lines up with a taller neighbour.
         <div className="mt-5 flex flex-1 gap-3">
@@ -66,7 +67,7 @@ export function FunnelDailyChart({ days, note }: { days: FunnelDay[]; note?: str
                     onMouseEnter={() => setHover(i)}
                     onFocus={() => setHover(i)}
                     onBlur={() => setHover(null)}
-                    aria-label={`${fmtDay(d.date, true)}: ${d.optins} opt-ins, ${d.deposits} deposits`}
+                    aria-label={`${fmtDay(d.date, true)}: ${d.optins} opt-ins, ${d.deposits} ${result.many}`}
                     className={cn('chart-day relative min-w-0 flex-1 transition-colors', hover === i && 'bg-surface-2')}
                   >
                     {/* Absolutely filled so the bars' percentage heights have a definite box to measure against. */}

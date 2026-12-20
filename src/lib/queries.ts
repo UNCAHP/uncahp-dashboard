@@ -736,6 +736,9 @@ export type FunnelMetrics = {
   deposits: number;               // deposits_direct + deposits_setter
   deposits_direct: number;        // paid on the funnel's own deposit page
   deposits_setter: number;        // paid via a setter/phone link, opt-in-tag verified
+  // B2B funnels (UNCAHP selling to clinics) take no deposit: every `deposits` figure is booked
+  // calls instead, and the page labels them that way (funnelTotals.resultLabels).
+  booked_calls: boolean;
   optin_rate_pct: number | null;   // opt-ins ÷ LP views
   deposit_rate_pct: number | null; // ALL deposits ÷ opt-ins (shown as "Conversion rate")
   deposit_rate_direct_pct: number | null; // funnel-direct deposits only ÷ opt-ins (excludes phone/setter)
@@ -799,7 +802,11 @@ export type FunnelMeta = {
   cost_per_deposit: number | null;
 };
 
-export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): Promise<FunnelMetrics> {
+// GHL tag a B2B lead gets when they book a call.
+const BOOKED_CALL_TAG = 'demo';
+
+// bookedCalls: the funnel belongs to a B2B client, so its result is a booked call, not a payment.
+export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange, { bookedCalls = false }: { bookedCalls?: boolean } = {}): Promise<FunnelMetrics> {
   // LP views from Meta landing_page_view for the mapped campaigns, plus their spend and
   // delivery for the Meta Ads panel.
   let lp_views: number | null = null;
@@ -871,6 +878,9 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
   const adOfContact = new Map<string, string>();   // GHL contact id → ad id
   const optinsByAd = new Map<string, number>();
   let optins_no_ad = 0;
+  const depositsByAd = new Map<string, number>();
+  let deposits_direct = 0;   // paid on the funnel's own deposit page (B2B: calls booked)
+  let deposits_setter = 0;   // paid via a setter/phone link, verified by opt-in tags
 
   if (need.length > 0) {
     type ContactRow = { source_id: string; tags: unknown; date_added: string | null; first_name: string | null; last_name: string | null; email: string | null; phone: string | null; metadata: unknown };
@@ -890,6 +900,11 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
         const ad = knownAds.size ? matchAdId(c.metadata, knownAds) : null;
         if (ad) { adOfContact.set(c.source_id, ad); optinsByAd.set(ad, (optinsByAd.get(ad) ?? 0) + 1); }
         else optins_no_ad++;
+        // GHL's tag has no date of its own, so a booked call sits on the day the lead came in.
+        if (bookedCalls && t.includes(BOOKED_CALL_TAG)) {
+          deposits_direct++; bump(depositsByDay, c.date_added);
+          if (ad) depositsByAd.set(ad, (depositsByAd.get(ad) ?? 0) + 1);
+        }
       }
     }
   }
@@ -904,16 +919,14 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
   //     them there's nothing to verify against and we'd risk counting other offers' phone
   //     deposits. Both sets dedupe together per contact.
   // A payment made by a test contact (testLeads.isTestLead) counts under neither kind.
-  const depositsByAd = new Map<string, number>();
-  let deposits_direct = 0;   // paid on the funnel's own deposit page
-  let deposits_setter = 0;   // paid via a setter/phone link, verified by opt-in tags
+  // B2B funnels skip this: their booked calls were counted with the opt-ins above.
   // Trim on both sides — GHL payment-link names sometimes carry stray leading/trailing
   // whitespace (e.g. "LP - Skin Analysis "), and the source picker stores the trimmed
   // value, so an untrimmed compare would silently miss every matching deposit.
   const directSet = new Set(funnel.deposit_sources.map(norm));
   const setterSet = new Set(funnel.setter_sources.map(norm));
   const setterActive = setterSet.size > 0 && need.length > 0;
-  if (directSet.size > 0 || setterActive) {
+  if (!bookedCalls && (directSet.size > 0 || setterActive)) {
     type TxnRow = { contact_source_id: string | null; entity_source_name: string | null; charge_created_at: string | null };
     const txns = await fetchAll<TxnRow>(() =>
       supabase
@@ -1036,6 +1049,7 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
     deposits,
     deposits_direct,
     deposits_setter,
+    booked_calls: bookedCalls,
     optin_rate_pct: rate(optins, lp_views),
     deposit_rate_pct: rate(deposits, optins),
     deposit_rate_direct_pct: rate(deposits_direct, optins),
@@ -1043,7 +1057,7 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange): P
     optin_tags: funnel.optin_tags,
     deposit_tags: funnel.deposit_tags,
     deposit_sources: funnel.deposit_sources,
-    setter_sources: funnel.setter_sources,
+    setter_sources: bookedCalls ? [] : funnel.setter_sources,
     meta_campaign_count: funnel.meta_campaign_ids.length,
     meta,
     daily,

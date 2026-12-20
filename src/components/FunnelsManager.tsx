@@ -136,6 +136,10 @@ export function FunnelFormModal({
           <TagMultiSelect value={optinTags} onChange={setOptinTags} options={tags} placeholder="e.g. lead complete" disabled={!clientId} />
         </Field>
 
+        {clients.find(c => c.client_id === clientId)?.segment === 'b2b' ? (
+          <p className="rounded-lg border border-border bg-bg px-3 py-2 text-xs text-fg-muted">B2B funnels count booked calls instead of deposits: opt-ins that also have the “demo” tag in GHL.</p>
+        ) : (
+          <>
         <Field label="Deposit source(s)" hint="Payments from these GHL payment links count as this funnel's deposits. Links with no payments yet won't appear below — add them by name.">
           <SourceMultiSelect value={depositSources} onChange={setDepositSources} options={sources} clientId={clientId} loading={loadingData} />
         </Field>
@@ -143,6 +147,8 @@ export function FunnelFormModal({
         <Field label="Setter / phone payment source(s)" hint="Shared payment links your setters use over the phone. A payment here only counts as a deposit when the contact has ALL of this funnel's opt-in tags — proving the lead came from this funnel (Meta lead-form leads without those tags are excluded).">
           <SourceMultiSelect value={setterSources} onChange={setSetterSources} options={sources} clientId={clientId} loading={loadingData} />
         </Field>
+          </>
+        )}
 
         <Field label="Meta campaigns (LP views)" hint="Which campaigns feed this funnel's landing-page views">
           <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-border bg-bg p-2">

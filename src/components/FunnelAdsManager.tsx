@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, Folder, LayoutGrid, RectangleHorizontal, X } from 'lucide-react';
 import type { FunnelAd } from '@/lib/queries';
+import type { ResultLabels } from '@/lib/funnelTotals';
 import { cn, formatGBP, formatPercent } from '@/lib/utils';
 
 // The funnel's ads laid out like Meta Ads Manager, so a media buyer reads it the way they
@@ -61,7 +62,7 @@ function sum(rows: Pick<Row, 'spend' | 'impressions' | 'link_clicks' | 'optins' 
   return t;
 }
 
-export function FunnelAdsManager({ ads, noAd, optins }: { ads: FunnelAd[]; noAd: number; optins: number }) {
+export function FunnelAdsManager({ result, ads, noAd, optins }: { result: ResultLabels; ads: FunnelAd[]; noAd: number; optins: number }) {
   const [tab, setTab] = useState<Level>('adset');
   const [selCampaigns, setSelCampaigns] = useState<Set<string>>(new Set());
   const [selAdsets, setSelAdsets] = useState<Set<string>>(new Set());
@@ -153,8 +154,8 @@ export function FunnelAdsManager({ ads, noAd, optins }: { ads: FunnelAd[]; noAd:
               {head('status', 'Delivery', undefined, false)}
               {head('optins', 'Results', 'GHL opt-ins')}
               {head('cpl', 'Cost per result', 'Per opt-in')}
-              {head('deposits', 'Deposits', 'GHL')}
-              {head('cpd', 'Cost per deposit')}
+              {head('deposits', result.title, 'GHL')}
+              {head('cpd', `Cost per ${result.one}`)}
               {head('spend', 'Amount spent')}
               {head('impressions', 'Impressions')}
               {head('link_clicks', 'Link clicks')}

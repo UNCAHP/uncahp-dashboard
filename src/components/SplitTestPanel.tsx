@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { useConfirm } from '@/components/Confirm';
 import { setSplitTestStatus, declareSplitWinner, reopenSplitTest } from '@/app/actions/splitTests';
 import type { SplitTest, VariantStat } from '@/lib/splitTests';
+import type { ResultLabels } from '@/lib/funnelTotals';
 import { cn, formatNumber, formatPercent } from '@/lib/utils';
 import { StageFlow, STAGE_ICONS, type Stage } from '@/components/FunnelStages';
 
@@ -28,8 +29,8 @@ function inRange(v: VariantStat, ranged: SplitTest['ranged']): VariantStat {
 
 // Each version's numbers follow the date range. The verdict and the declared winner don't:
 // they're judged on the whole test (see splitTests.ts), and the panel says so.
-export function SplitTestPanel({ test, baseUrl, since, until }: { test: SplitTest; baseUrl: string; since: string; until: string }) {
-  const primaryLabel = test.primaryMetric === 'deposit' ? 'deposit' : 'opt-in';
+export function SplitTestPanel({ test, result, baseUrl, since, until }: { test: SplitTest; result: ResultLabels; baseUrl: string; since: string; until: string }) {
+  const primaryLabel = test.primaryMetric === 'deposit' ? result.one : 'opt-in';
   const leader = test.variants.find(v => v.key === test.leaderKey);
   const winner = test.winnerKey ? test.variants.find(v => v.key === test.winnerKey) : undefined;
   const decided = test.status === 'decided' && !!winner;
@@ -67,13 +68,14 @@ export function SplitTestPanel({ test, baseUrl, since, until }: { test: SplitTes
       )}
 
       {decided && shownWinner ? (
-        <DecidedFlow test={test} winner={shownWinner} primaryLabel={primaryLabel} />
+        <DecidedFlow test={test} result={result} winner={shownWinner} primaryLabel={primaryLabel} />
       ) : hasData ? (
         <>
           <Verdict test={test} leader={leader} primaryLabel={primaryLabel} />
           <div className="mt-4 space-y-3">
             {shown.map(v => (
               <VersionColumn
+                result={result}
                 key={v.key}
                 v={v}
                 funnelId={test.funnelId}
@@ -108,7 +110,7 @@ export function SplitTestPanel({ test, baseUrl, since, until }: { test: SplitTes
 }
 
 // After a winner is called: the funnel collapses back to a single flow for the winning version.
-function DecidedFlow({ test, winner, primaryLabel }: { test: SplitTest; winner: VariantStat; primaryLabel: string }) {
+function DecidedFlow({ test, result, winner, primaryLabel }: { test: SplitTest; result: ResultLabels; winner: VariantStat; primaryLabel: string }) {
   return (
     <div>
       <div className="rounded-xl border border-green/40 bg-green/10 p-4">
@@ -126,25 +128,25 @@ function DecidedFlow({ test, winner, primaryLabel }: { test: SplitTest; winner: 
 
       <div className="mt-4 rounded-xl border border-green/50 bg-green/5 p-4">
         <div className="mb-3 text-sm font-semibold text-fg">{winner.label}</div>
-        <StageFlow stages={variantStages(winner)} accent="green" compact />
+        <StageFlow stages={variantStages(winner, result)} accent="green" compact />
       </div>
     </div>
   );
 }
 
 // A version's views → opt-ins → deposits, in the same shape the funnel detail uses.
-function variantStages(v: VariantStat): Stage[] {
+function variantStages(v: VariantStat, result: ResultLabels): Stage[] {
   return [
     { key: 'views', label: 'Views', icon: STAGE_ICONS.views, value: v.views, caption: 'first-party · landing page' },
     { key: 'optins', label: 'Opt-ins', icon: STAGE_ICONS.optins, value: v.optins, caption: v.optinRate != null ? `${formatPercent(v.optinRate * 100, 1)} of views` : 'No views' },
-    { key: 'deposits', label: 'Deposits', icon: STAGE_ICONS.deposits, value: v.deposits, caption: v.depositRate != null ? `${formatPercent(v.depositRate * 100, 1)} of opt-ins` : 'No opt-ins' },
+    { key: 'deposits', label: result.title, icon: STAGE_ICONS.deposits, value: v.deposits, caption: v.depositRate != null ? `${formatPercent(v.depositRate * 100, 1)} of opt-ins` : 'No opt-ins' },
   ];
 }
 
 // Measure-only funnels (no A/B): the first-party counts. Beside a funnel with Meta campaigns
 // they're a backup to compare against Meta; with none mapped (`primary`) they ARE the
 // funnel's numbers, so there's nothing to compare and no "backup" label.
-export function TrackingPanel({ test, baseUrl, metaLpViews, primary = false, since, until }: { test: SplitTest; baseUrl: string; metaLpViews: number | null; primary?: boolean; since: string; until: string }) {
+export function TrackingPanel({ test, result, baseUrl, metaLpViews, primary = false, since, until }: { test: SplitTest; result: ResultLabels; baseUrl: string; metaLpViews: number | null; primary?: boolean; since: string; until: string }) {
   // Counts follow the dashboard's date range, so they sit beside Meta's figure for the
   // same dates. Falls back to the whole history if the loader gave no range.
   const all = { views: test.totalViews, optins: test.variants.reduce((s, v) => s + v.optins, 0), deposits: test.variants.reduce((s, v) => s + v.deposits, 0) };
@@ -164,7 +166,7 @@ export function TrackingPanel({ test, baseUrl, metaLpViews, primary = false, sin
       <div className="grid grid-cols-3 gap-3">
         <Stat label="LP views" value={formatNumber(views)} />
         <Stat label="Opt-ins" value={formatNumber(optins)} sub={views ? `${formatPercent((optins / views) * 100, 1)} of views` : undefined} />
-        <Stat label="Deposits" value={formatNumber(deposits)} sub={optins ? `${formatPercent((deposits / optins) * 100, 1)} of opt-ins` : undefined} accent />
+        <Stat label={result.title} value={formatNumber(deposits)} sub={optins ? `${formatPercent((deposits / optins) * 100, 1)} of opt-ins` : undefined} accent />
       </div>
 
       <div className="mt-3 flex items-start gap-2 rounded-lg border border-border bg-bg px-3.5 py-2.5 text-xs text-fg-muted">
@@ -260,7 +262,7 @@ function ConfidenceMeter({ pct, tone }: { pct: number | null; tone: Tone }) {
 // views → opt-ins → deposits — with each stage's conversion rate beneath it.
 // The version's rates already show on the flow itself (connectors + captions), so the
 // header carries only the name, its status and the call-it button.
-function VersionColumn({ v, funnelId, isWinner, isLeader, recommended }: { v: VariantStat; funnelId: string; isWinner: boolean; isLeader: boolean; recommended: boolean }) {
+function VersionColumn({ result, v, funnelId, isWinner, isLeader, recommended }: { result: ResultLabels; v: VariantStat; funnelId: string; isWinner: boolean; isLeader: boolean; recommended: boolean }) {
   return (
     <div className={cn('rounded-xl border p-4', isWinner ? 'border-green/50 bg-green/5' : 'border-border bg-bg')}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -276,7 +278,7 @@ function VersionColumn({ v, funnelId, isWinner, isLeader, recommended }: { v: Va
       </div>
 
       <div className="mt-4">
-        <StageFlow stages={variantStages(v)} accent={isWinner ? 'green' : 'pink'} compact />
+        <StageFlow stages={variantStages(v, result)} accent={isWinner ? 'green' : 'pink'} compact />
       </div>
     </div>
   );

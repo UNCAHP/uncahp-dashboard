@@ -14,7 +14,7 @@ import { SplitTestPanel, TrackingPanel } from '@/components/SplitTestPanel';
 import { StageFlow, STAGE_ICONS, type Stage } from '@/components/FunnelStages';
 import { setFunnelStatusAction, deleteFunnelAction } from '@/app/actions/funnels';
 import { clientInitials, clientColor } from '@/lib/clientVisuals';
-import { splitTotals, applySplitTotals } from '@/lib/funnelTotals';
+import { type ResultLabels, resultLabels, splitTotals, applySplitTotals } from '@/lib/funnelTotals';
 import { InfoTip } from '@/components/InfoTip';
 import { FunnelDailyChart } from '@/components/FunnelDailyChart';
 import { cn, formatGBP, formatNumber, formatPercent } from '@/lib/utils';
@@ -102,7 +102,7 @@ export function FunnelAnalyticsView({
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-fg">Funnel Analytics</h1>
           <p className="mt-1 text-sm text-fg-muted">
-            LP views (Meta) → opt-ins → deposits (GHL tags), per registered funnel.
+            LP views (Meta) → opt-ins → deposits (GHL), per registered funnel. B2B funnels count booked calls instead.
           </p>
         </div>
         <button
@@ -140,8 +140,8 @@ export function FunnelAnalyticsView({
           <MetricsPanel metrics={detail} splitTest={selectedTest} clientName={clientInfo.get(detail.client_id)?.client_name ?? ''} logoUrl={clientInfo.get(detail.client_id)?.logo_url ?? null} />
           {selectedTest ? (
             selectedTest.mode === 'test'
-              ? <SplitTestPanel test={selectedTest} baseUrl={baseUrl} since={since} until={until} />
-              : <TrackingPanel test={selectedTest} baseUrl={baseUrl} metaLpViews={detail?.lp_views ?? null} primary={detail.meta_campaign_count === 0} since={since} until={until} />
+              ? <SplitTestPanel test={selectedTest} result={resultLabels(detail.booked_calls)} baseUrl={baseUrl} since={since} until={until} />
+              : <TrackingPanel test={selectedTest} result={resultLabels(detail.booked_calls)} baseUrl={baseUrl} metaLpViews={detail?.lp_views ?? null} primary={detail.meta_campaign_count === 0} since={since} until={until} />
           ) : selectedAdmin ? (
             <SplitTestSetupCTA onSetup={() => setEditing(selectedAdmin)} />
           ) : null}
@@ -343,6 +343,7 @@ function SectionHeading({ icon: Icon, title, count, hint }: { icon: typeof Flask
 }
 
 function FunnelSummaryCard({ m, client, mode, combined, onClick }: { m: FunnelMetrics; client?: ClientOption; mode?: 'measure' | 'test'; combined: { winner: string | null } | null; onClick: () => void }) {
+  const result = resultLabels(m.booked_calls);
   return (
     <button onClick={onClick} className="group flex flex-col rounded-2xl border border-border bg-surface p-5 text-left transition-colors hover:border-border-strong">
       <div className="flex items-start justify-between gap-2">
@@ -379,7 +380,7 @@ function FunnelSummaryCard({ m, client, mode, combined, onClick }: { m: FunnelMe
       <div className="mt-4 grid grid-cols-3 gap-2">
         <Mini label="LP Views" value={m.lp_views == null ? '—' : formatNumber(m.lp_views)} />
         <Mini label="Opt-ins" value={formatNumber(m.optins)} />
-        <Mini label="Deposits" value={formatNumber(m.deposits)} accent />
+        <Mini label={result.title} value={formatNumber(m.deposits)} accent />
       </div>
       <div className="mt-3 grid grid-cols-3 gap-3 border-t border-border/60 pt-3">
         <div>
@@ -387,7 +388,7 @@ function FunnelSummaryCard({ m, client, mode, combined, onClick }: { m: FunnelMe
           <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-fg">{formatPercent(m.optin_rate_pct)}</div>
         </div>
         <div>
-          <div className="text-[9px] font-semibold uppercase tracking-wider text-fg-muted">Deposit rate</div>
+          <div className="text-[9px] font-semibold uppercase tracking-wider text-fg-muted">{result.rate}</div>
           <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-fg">{formatPercent(m.deposit_rate_direct_pct)}</div>
         </div>
         <div>
@@ -412,7 +413,8 @@ function Mini({ label, value, accent }: { label: string; value: string; accent?:
 
 function MetricsPanel({ metrics: m, splitTest, clientName, logoUrl }: { metrics: FunnelMetrics; splitTest: SplitTest | null; clientName: string; logoUrl: string | null }) {
   const setterNote = m.setter_sources.length ? `+${m.setter_sources.length} phone source${m.setter_sources.length === 1 ? '' : 's'} (tag-verified)` : '';
-  const depositCaption = m.deposit_sources.length
+  const result = resultLabels(m.booked_calls);
+  const depositCaption = m.booked_calls ? 'opt-ins tagged “demo” in GHL' : m.deposit_sources.length
     ? [m.deposit_sources.join(' · '), setterNote].filter(Boolean).join(' · ')
     : (setterNote || 'No deposit source set');
 
@@ -423,7 +425,7 @@ function MetricsPanel({ metrics: m, splitTest, clientName, logoUrl }: { metrics:
   const stages: Stage[] = [
     { key: 'lpv', label: 'LP Views', icon: STAGE_ICONS.views, value: m.lp_views, caption: combined ? fpCaption : m.lp_views_first_party ? 'first-party · Meta reports none' : m.meta_campaign_count ? `${m.meta_campaign_count} campaign${m.meta_campaign_count === 1 ? '' : 's'}` : 'No campaigns mapped' },
     { key: 'opt', label: 'Opt-ins', icon: STAGE_ICONS.optins, value: m.optins, caption: combined ? fpCaption : m.optin_tags.length ? m.optin_tags.join(' · ') : 'No opt-in tags' },
-    { key: 'dep', label: 'Deposits', icon: STAGE_ICONS.deposits, value: m.deposits, caption: combined ? fpCaption : depositCaption,
+    { key: 'dep', label: result.title, icon: STAGE_ICONS.deposits, value: m.deposits, caption: combined ? fpCaption : depositCaption,
       breakdown: m.setter_sources.length > 0 ? [{ label: 'Funnel', value: m.deposits_direct }, { label: 'Phone', value: m.deposits_setter }] : undefined },
   ];
 
@@ -445,11 +447,11 @@ function MetricsPanel({ metrics: m, splitTest, clientName, logoUrl }: { metrics:
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-5 sm:gap-7">
-          <Headline label="Deposits" value={m.deposits == null ? '—' : formatNumber(m.deposits)} />
+          <Headline label={result.title} value={m.deposits == null ? '—' : formatNumber(m.deposits)} />
           <div className="h-10 w-px bg-border" />
           <Headline label="Opt-in rate" value={formatPercent(m.optin_rate_pct)} />
           <div className="h-10 w-px bg-border" />
-          <Headline label="Deposit rate" value={formatPercent(m.deposit_rate_direct_pct)} />
+          <Headline label={result.rate} value={formatPercent(m.deposit_rate_direct_pct)} />
           <div className="h-10 w-px bg-border" />
           <Headline label="Conversion rate" value={formatPercent(m.deposit_rate_pct)} accent />
         </div>
@@ -472,11 +474,11 @@ function MetricsPanel({ metrics: m, splitTest, clientName, logoUrl }: { metrics:
       {/* Ad spend beside the day-by-day results on wide screens; stacked below that. With no
           campaigns mapped there is no Meta panel and the chart takes the full width. */}
       <div className={cn('grid gap-5', m.meta && 'xl:grid-cols-2')}>
-        {m.meta && <MetaAdsPanel meta={m.meta} campaigns={m.meta_campaign_count} />}
-        {m.daily.length > 0 && <FunnelDailyChart days={m.daily} note={combined ? 'opt-in tags and payments in GHL' : undefined} />}
+        {m.meta && <MetaAdsPanel result={result} meta={m.meta} campaigns={m.meta_campaign_count} />}
+        {m.daily.length > 0 && <FunnelDailyChart days={m.daily} result={result} note={m.booked_calls ? 'GHL tags, by the day the lead came in' : combined ? 'opt-in tags and payments in GHL' : undefined} />}
       </div>
 
-      {m.meta && m.ads.length > 0 && <FunnelAdsManager ads={m.ads} noAd={m.optins_no_ad} optins={m.optins} />}
+      {m.meta && m.ads.length > 0 && <FunnelAdsManager result={result} ads={m.ads} noAd={m.optins_no_ad} optins={m.optins} />}
 
       {m.lp_views == null && !combined && (
         <div className="rounded-xl border border-yellow/30 bg-yellow/10 px-4 py-2.5 text-xs text-yellow">
@@ -514,7 +516,7 @@ function MetricsPanel({ metrics: m, splitTest, clientName, logoUrl }: { metrics:
 
 // The ad side of the funnel: what the mapped Meta campaigns spent in the selected dates and
 // what each funnel result cost. Spend and the three cost-per figures lead; delivery sits under.
-function MetaAdsPanel({ meta: a, campaigns }: { meta: FunnelMeta; campaigns: number }) {
+function MetaAdsPanel({ result, meta: a, campaigns }: { result: ResultLabels; meta: FunnelMeta; campaigns: number }) {
   const money = (v: number | null) => formatGBP(v, { decimals: 2 });
   const count = (v: number) => new Intl.NumberFormat('en-GB').format(v);
   return (
@@ -530,7 +532,7 @@ function MetaAdsPanel({ meta: a, campaigns }: { meta: FunnelMeta; campaigns: num
           <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-2">
             <AdStat label="Amount spent" value={money(a.spend)} big />
             <AdStat label="CPL" tip="Cost per lead: amount spent ÷ this funnel's opt-ins in GHL." value={money(a.cpl)} big accent />
-            <AdStat label="Cost per deposit" tip="Amount spent ÷ this funnel's deposits (funnel and phone)." value={money(a.cost_per_deposit)} big />
+            <AdStat label={`Cost per ${result.one}`} tip={`Amount spent ÷ this funnel's ${result.many} in GHL.`} value={money(a.cost_per_deposit)} big />
             <AdStat label="Cost per LP view" tip="Amount spent ÷ landing page views reported by Meta." value={money(a.cost_per_lp_view)} big />
           </div>
           <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-4 border-t border-border/60 pt-4 sm:grid-cols-3 lg:grid-cols-6 xl:grid-cols-3">
