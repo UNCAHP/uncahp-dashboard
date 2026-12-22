@@ -78,12 +78,18 @@ export function FunnelAnalyticsView({
     return !!t && t.mode === 'test' && t.status === 'running';
   };
   const isB2B = (m: FunnelMetrics) => clientInfo.get(m.client_id)?.segment === 'b2b';
-  const counted = filtered.filter(m => !isTesting(m) && !isB2B(m));
+  // Funnels the hourly job added from a live campaign have no tags yet, so no opt-ins:
+  // they'd drag the averages down until someone sets them up.
+  const needsSetup = new Set(adminFunnels.filter(f => f.needs_setup).map(f => f.id));
+  const isUnset = (m: FunnelMetrics) => needsSetup.has(m.funnel_id);
+  const counted = filtered.filter(m => !isTesting(m) && !isB2B(m) && !isUnset(m));
   const excludedTesting = filtered.filter(isTesting).length;
   const excludedB2B = filtered.filter(isB2B).length;
+  const excludedUnset = filtered.filter(isUnset).length;
   const excludedNote = [
     excludedTesting ? `${excludedTesting} running split test${excludedTesting === 1 ? '' : 's'}` : '',
     excludedB2B ? `${excludedB2B} B2B` : '',
+    excludedUnset ? `${excludedUnset} needing setup` : '',
   ].filter(Boolean).join(' · ');
 
   const sums = counted.reduce(
@@ -137,6 +143,22 @@ export function FunnelAnalyticsView({
               </div>
             )}
           </div>
+          {selectedAdmin?.needs_setup && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-yellow/40 bg-yellow/10 px-5 py-4">
+              <div className="flex items-start gap-3">
+                <AlertTriangle size={16} className="mt-0.5 shrink-0 text-yellow" />
+                <div>
+                  <div className="text-sm font-semibold text-fg">This funnel needs setup</div>
+                  <div className="text-xs text-fg-muted">
+                    It was added automatically because a live campaign sends people to this landing page. Add the opt-in tags and the LP and MAN payment sources, check the name and pages, and save. Until then it counts no opt-ins or deposits. Not a real funnel? Set it inactive rather than deleting it, or it will be added again.
+                  </div>
+                </div>
+              </div>
+              <button onClick={() => setEditing(selectedAdmin)} className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-pink px-3 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-pink-soft">
+                <Pencil size={13} /> Complete setup
+              </button>
+            </div>
+          )}
           <MetricsPanel metrics={detail} splitTest={selectedTest} clientName={clientInfo.get(detail.client_id)?.client_name ?? ''} logoUrl={clientInfo.get(detail.client_id)?.logo_url ?? null} />
           {selectedTest ? (
             selectedTest.mode === 'test'
@@ -179,7 +201,7 @@ export function FunnelAnalyticsView({
               {excludedNote && <div className="text-[10px] text-fg-dim">Not in totals: {excludedNote}</div>}
             </div>
           </div>
-          <Overview metricsList={filtered} clientInfo={clientInfo} status={funnelStatus} splitByFunnel={splitByFunnel} onOpen={fid => navigate({ funnel: fid })} />
+          <Overview metricsList={filtered} clientInfo={clientInfo} status={funnelStatus} splitByFunnel={splitByFunnel} needsSetup={needsSetup} onOpen={fid => navigate({ funnel: fid })} />
         </>
       )}
 
@@ -274,12 +296,13 @@ function DeleteButton({ funnelId, funnelName, onDone }: { funnelId: string; funn
 // ─── Overview (all funnels, grouped by client) ───────────────────────────────
 
 function Overview({
-  metricsList, clientInfo, status, splitByFunnel, onOpen,
+  metricsList, clientInfo, status, splitByFunnel, needsSetup, onOpen,
 }: {
   metricsList: FunnelMetrics[];
   clientInfo: Map<string, ClientOption>;
   status: 'active' | 'archived';
   splitByFunnel: Map<string, SplitTest>;
+  needsSetup: Set<string>;
   onOpen: (funnelId: string) => void;
 }) {
   if (metricsList.length === 0) {
@@ -302,25 +325,35 @@ function Overview({
 
   // Funnels mid-split-test are a different kind of thing from a settled funnel — their
   // numbers are a blend of versions — so they get their own section at the top.
-  const testing = sorted.filter(m => { const t = splitByFunnel.get(m.funnel_id); return t?.mode === 'test' && t.status === 'running'; });
-  const settled = sorted.filter(m => !testing.includes(m));
+  // Funnels added automatically from a live campaign come first, until they're set up.
+  const unset = sorted.filter(m => needsSetup.has(m.funnel_id));
+  const testing = sorted.filter(m => { const t = splitByFunnel.get(m.funnel_id); return !needsSetup.has(m.funnel_id) && t?.mode === 'test' && t.status === 'running'; });
+  const settled = sorted.filter(m => !testing.includes(m) && !unset.includes(m));
 
   const grid = (list: FunnelMetrics[]) => (
     <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
       {list.map(m => (
-        <FunnelSummaryCard key={m.funnel_id} m={m} client={clientInfo.get(m.client_id)} mode={splitByFunnel.get(m.funnel_id)?.mode} combined={splitTotals(splitByFunnel.get(m.funnel_id), m.meta_campaign_count)} onClick={() => onOpen(m.funnel_id)} />
+        <FunnelSummaryCard key={m.funnel_id} m={m} client={clientInfo.get(m.client_id)} mode={splitByFunnel.get(m.funnel_id)?.mode} combined={splitTotals(splitByFunnel.get(m.funnel_id), m.meta_campaign_count)} needsSetup={needsSetup.has(m.funnel_id)} onClick={() => onOpen(m.funnel_id)} />
       ))}
     </div>
   );
 
-  if (testing.length === 0) return grid(settled);
+  if (testing.length === 0 && unset.length === 0) return grid(settled);
 
   return (
     <div className="space-y-8">
-      <section>
-        <SectionHeading icon={SplitSquareHorizontal} title="Running split tests" count={testing.length} hint="Comparing versions · not in totals" />
-        {grid(testing)}
-      </section>
+      {unset.length > 0 && (
+        <section>
+          <SectionHeading icon={AlertTriangle} title="Needs setup" count={unset.length} hint="Added from a live landing-page campaign · add the opt-in tags and LP / MAN payment sources" />
+          {grid(unset)}
+        </section>
+      )}
+      {testing.length > 0 && (
+        <section>
+          <SectionHeading icon={SplitSquareHorizontal} title="Running split tests" count={testing.length} hint="Comparing versions · not in totals" />
+          {grid(testing)}
+        </section>
+      )}
       {settled.length > 0 && (
         <section>
           <SectionHeading icon={FlaskConical} title="Funnels" count={settled.length} />
@@ -342,7 +375,7 @@ function SectionHeading({ icon: Icon, title, count, hint }: { icon: typeof Flask
   );
 }
 
-function FunnelSummaryCard({ m, client, mode, combined, onClick }: { m: FunnelMetrics; client?: ClientOption; mode?: 'measure' | 'test'; combined: { winner: string | null } | null; onClick: () => void }) {
+function FunnelSummaryCard({ m, client, mode, combined, needsSetup, onClick }: { m: FunnelMetrics; client?: ClientOption; mode?: 'measure' | 'test'; combined: { winner: string | null } | null; needsSetup?: boolean; onClick: () => void }) {
   const result = resultLabels(m.booked_calls);
   return (
     <button onClick={onClick} className="group flex flex-col rounded-2xl border border-border bg-surface p-5 text-left transition-colors hover:border-border-strong">
@@ -360,7 +393,11 @@ function FunnelSummaryCard({ m, client, mode, combined, onClick }: { m: FunnelMe
             <div className="truncate text-sm font-semibold text-fg group-hover:text-pink">{client?.client_name ?? '—'}</div>
             <div className="mt-0.5 flex items-center gap-1.5">
               <span className="truncate text-[11px] font-medium text-fg-muted">{m.funnel_name}</span>
-              {mode === 'test' ? (
+              {needsSetup ? (
+                <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-yellow/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-yellow">
+                  <AlertTriangle size={9} /> Needs setup
+                </span>
+              ) : mode === 'test' ? (
                 <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-green/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-green">
                   <SplitSquareHorizontal size={9} /> A/B
                 </span>

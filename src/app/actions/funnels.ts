@@ -170,6 +170,9 @@ export async function updateFunnelAction(_prev: ActionState, fd: FormData): Prom
     const split = splitFields(fd);
     const err = await updateFunnel(id, base, split);
     if (err) return err;
+    // A funnel the hourly job added (needs_setup) is set up once it has opt-in tags.
+    // Errors ignored: before migration 0026 the column doesn't exist.
+    if (base.optin_tags.length > 0) await supabaseAdmin.from('funnels').update({ needs_setup: false }).eq('id', id);
     revalidatePath('/');
     return { ok: true };
   } catch (e) {
@@ -181,10 +184,12 @@ export async function updateFunnelAction(_prev: ActionState, fd: FormData): Prom
 export async function setFunnelStatusAction(id: string, status: 'active' | 'archived'): Promise<ActionState> {
   await requirePage('funnel');
   if (!id) return { ok: false, error: 'Missing funnel id.' };
-  const { error } = await supabaseAdmin
-    .from('funnels')
-    .update({ status, archived_at: status === 'archived' ? new Date().toISOString() : null })
-    .eq('id', id);
+  // A status set by hand is final: clearing auto_archived stops the hourly job
+  // (lib/funnelAutoArchive) from restoring a funnel someone archived on purpose.
+  const patch = { status, archived_at: status === 'archived' ? new Date().toISOString() : null };
+  let { error } = await supabaseAdmin.from('funnels').update({ ...patch, auto_archived: false }).eq('id', id);
+  // Before migration 0026 the column doesn't exist.
+  if (error && /auto_archived/.test(error.message)) ({ error } = await supabaseAdmin.from('funnels').update(patch).eq('id', id));
   if (error) return { ok: false, error: error.message };
   revalidatePath('/');
   return { ok: true };

@@ -20,6 +20,10 @@ export type AdminFunnel = {
   split_status: 'off' | 'running' | 'decided';
   created_at: string;
   archived_at: string | null;
+  // Added by the hourly job for a live landing-page campaign; tags and payment sources
+  // still to fill in (migration 0026). Cleared when the funnel is saved with opt-in tags.
+  needs_setup: boolean;
+  auto_archived: boolean;   // archived by the hourly job because its campaigns are off
 };
 
 function normalizePages(raw: unknown): FunnelPageLink[] {
@@ -43,12 +47,21 @@ export async function getAdminFunnels(): Promise<AdminFunnel[]> {
   const withSplit = 'id, client_id, name, status, optin_tags, deposit_tags, deposit_sources, setter_sources, meta_campaign_ids, pages, track_key, variants, split_status, created_at, archived_at';
   const base = 'id, client_id, name, status, optin_tags, deposit_tags, deposit_sources, setter_sources, meta_campaign_ids, pages, created_at, archived_at';
   const first = await supabaseAdmin
-    .from('funnels').select(withSplit)
+    .from('funnels').select(`${withSplit}, needs_setup, auto_archived`)
     .order('status', { ascending: true }).order('name', { ascending: true });
   let data = first.data;
+  let failed = !!first.error;
+  // Before migration 0026 — the funnels just show no "needs setup" flag.
+  if (failed) {
+    const fb = await supabaseAdmin
+      .from('funnels').select(withSplit)
+      .order('status', { ascending: true }).order('name', { ascending: true });
+    data = fb.data as typeof data;
+    failed = !!fb.error;
+  }
   // Before migration 0011 the split columns don't exist — fall back to the base columns
   // so the funnel page keeps working (funnels just show no test until the migration runs).
-  if (first.error) {
+  if (failed) {
     const fb = await supabaseAdmin
       .from('funnels').select(base)
       .order('status', { ascending: true }).order('name', { ascending: true });
@@ -73,6 +86,8 @@ export async function getAdminFunnels(): Promise<AdminFunnel[]> {
       : 'off') as 'off' | 'running' | 'decided',
     created_at: r.created_at,
     archived_at: r.archived_at ?? null,
+    needs_setup: (r as { needs_setup?: boolean }).needs_setup === true,
+    auto_archived: (r as { auto_archived?: boolean }).auto_archived === true,
   }));
 }
 
