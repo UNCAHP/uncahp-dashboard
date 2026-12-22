@@ -94,12 +94,55 @@ export async function fetchAll<T>(buildQuery: () => any): Promise<T[]> {
 // location tokens lack the scope to read field definitions. So we identify the
 // ad-attribution field by VALUE: a Meta ad ID is an 18-digit number unique to
 // meta_ads. Any custom field whose value matches a known ad id IS the utm_content.
-function matchAdId(metadata: unknown, adIds: Set<string>): string | null {
+//
+// Some clients' ads use their own URL parameters and never send the ad id (Projuvenate's
+// send utm_content={{ad.name}} and utm_medium={{adset.name}}, and the lead also carries
+// the ad set id). For those leads the ad is found from the ad set id (exact when the set
+// has one ad, otherwise narrowed by the ad name) or, failing that, from an ad name that
+// belongs to only one of the known ads. Never a guess: an ambiguous lead stays unmatched.
+type AdMatcher = {
+  size: number;
+  ids: Set<string>;
+  adsOfSet: Map<string, string[]>;
+  nameOf: Map<string, string>;     // ad id → normalised name
+  byName: Map<string, string[]>;   // normalised name → ad ids
+};
+type MatchableAd = { source_id: string; name?: string | null; adset_source_id?: string | null };
+
+function adMatcher(ads: Iterable<MatchableAd>): AdMatcher {
+  const ids = new Set<string>();
+  const adsOfSet = new Map<string, string[]>();
+  const nameOf = new Map<string, string>();
+  const byName = new Map<string, string[]>();
+  for (const a of ads) {
+    if (!a.source_id || ids.has(a.source_id)) continue;
+    ids.add(a.source_id);
+    if (a.adset_source_id) adsOfSet.set(a.adset_source_id, [...(adsOfSet.get(a.adset_source_id) ?? []), a.source_id]);
+    const n = norm(a.name);
+    if (n) {
+      nameOf.set(a.source_id, n);
+      byName.set(n, [...(byName.get(n) ?? []), a.source_id]);
+    }
+  }
+  return { size: ids.size, ids, adsOfSet, nameOf, byName };
+}
+
+function matchAdId(metadata: unknown, m: AdMatcher): string | null {
   const cf = (metadata as { customFields?: Array<{ value?: unknown }> } | null)?.customFields;
-  if (!Array.isArray(cf)) return null;
-  for (const f of cf) {
-    const v = f?.value;
-    if (typeof v === 'string' && adIds.has(v)) return v;
+  if (!Array.isArray(cf) || m.size === 0) return null;
+  const values = cf.map(f => f?.value).filter((v): v is string => typeof v === 'string');
+  for (const v of values) if (m.ids.has(v)) return v;
+  const names = new Set(values.map(norm));
+  for (const v of values) {
+    const inSet = m.adsOfSet.get(v);
+    if (!inSet) continue;
+    if (inSet.length === 1) return inSet[0];
+    const named = inSet.filter(id => names.has(m.nameOf.get(id) ?? ''));
+    if (named.length === 1) return named[0];
+  }
+  for (const n of names) {
+    const hit = m.byName.get(n);
+    if (hit?.length === 1) return hit[0];
   }
   return null;
 }
@@ -432,11 +475,11 @@ export async function getAdAttribution(
   const adIds = Array.from(new Set(stats.map((r) => r.ad_source_id).filter(Boolean) as string[]));
   if (adIds.length === 0) return [];
 
-  type AdMeta = { source_id: string; name: string | null; creative_name: string | null; image_url: string | null; campaign_source_id: string | null };
+  type AdMeta = { source_id: string; name: string | null; creative_name: string | null; image_url: string | null; campaign_source_id: string | null; adset_source_id: string | null };
   const ads = await fetchAll<AdMeta>(() =>
     supabase
       .from('meta_ads')
-      .select('source_id, name, creative_name, image_url, campaign_source_id')
+      .select('source_id, name, creative_name, image_url, campaign_source_id, adset_source_id')
       .in('source_id', adIds),
   );
 
@@ -472,7 +515,7 @@ export async function getAdAttribution(
       .order('date_added'),
   );
 
-  const adIdSet = new Set(adById.keys());
+  const adIdSet = adMatcher(adById.values());
   const leadsByAdId = new Map<string, number>();
   for (const c of contacts) {
     const adId = matchAdId(c.metadata, adIdSet);
@@ -874,7 +917,10 @@ export async function getFunnelMetrics(funnel: AdminFunnel, range: DateRange, { 
     for (const s of setRows) adsetInfo.set(s.source_id, s);
     for (const c of campRows) campaignInfo.set(c.source_id, c);
   }
-  const knownAds = new Set([...adInfo.keys(), ...perAd.keys()]);
+  const knownAds = adMatcher([
+    ...adInfo.values(),
+    ...[...perAd.keys()].map(id => ({ source_id: id, adset_source_id: adsetOfAd.get(id) ?? null })),
+  ]);
   const adOfContact = new Map<string, string>();   // GHL contact id → ad id
   const optinsByAd = new Map<string, number>();
   let optins_no_ad = 0;
@@ -1275,7 +1321,7 @@ export async function getCampaignExplorer(
   }
 
   // GHL leads + bookings per ad, traced via the UTM ad-id custom field value.
-  const adIdSet = new Set(ads.map(a => a.source_id));
+  const adIdSet = adMatcher(ads);
   const ghlLeadsByAd = new Map<string, number>();
   const bookingsByAd = new Map<string, number>();
   for (const c of contacts) {
