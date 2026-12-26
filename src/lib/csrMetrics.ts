@@ -1,6 +1,6 @@
 import { supabase, supabaseAdmin } from './supabase';
 import type { DateRange } from './queries';
-import { SPEED_TO_LEAD_MINUTES, SPEED_DAY_START, SPEED_WEEKDAYS_ONLY, SPEED_EXCLUDED_LEADS, UNQUALIFIED_SEEN_BY, hasRefTag, hasUnqualifiedTag, isTrackedSetter } from './csrConstants';
+import { SPEED_TO_LEAD_MINUTES, SPEED_DAY_START, SPEED_WEEKDAYS_ONLY, SPEED_EXCLUDED_DAYS, SPEED_EXCLUDED_LEADS, UNQUALIFIED_SEEN_BY, hasRefTag, hasUnqualifiedTag, isTrackedSetter } from './csrConstants';
 import { isTestLead } from '@/lib/testLeads';
 import { getAssignmentHistory, ownerOn, ownersBetween } from './csrAssignments';
 import { getCalendarBusy } from './calendarBusy';
@@ -60,8 +60,9 @@ export const isWeekend = (day: string): boolean => {
   const dow = new Date(`${day}T12:00:00Z`).getUTCDay();
   return dow === 0 || dow === 6;
 };
-// Days Speed to Lead isn't measured on at all.
-export const offTrackDay = (day: string): boolean => SPEED_WEEKDAYS_ONLY && isWeekend(day);
+// Days Speed to Lead isn't measured on at all: weekends, and 24 and 25 December.
+export const offTrackDay = (day: string): boolean =>
+  (SPEED_WEEKDAYS_ONLY && isWeekend(day)) || SPEED_EXCLUDED_DAYS.includes(day.slice(5, 10));
 
 // Supabase caps a select at 1000 rows; page through anything that can exceed it. Every
 // paged query must end its ORDER BY on a unique column (.order('id')): without one,

@@ -10,7 +10,10 @@ export const SPEED_TO_LEAD_MINUTES = 30;
 // left out. Shift times from Viktor's check-in are still read as they are.
 export const SPEED_DAY_START = '10:30';
 export const SPEED_WEEKDAYS_ONLY = true;
-export const SPEED_WINDOW_TEXT = `Measured Monday to Friday, from ${SPEED_DAY_START} until the end of the setter's shift. Leads tagged unqualified, or moved to the Manual (text only), Unqualified, Long Term Nurture or Dead Leads stage, on the day they came in are left out.`;
+// Days of the year (London, MM-DD) Speed to Lead isn't measured, every year: Christmas Eve
+// and Christmas Day.
+export const SPEED_EXCLUDED_DAYS = ['12-24', '12-25'];
+export const SPEED_WINDOW_TEXT = `Measured Monday to Friday, except 24 and 25 December, from ${SPEED_DAY_START} until the end of the setter's shift. Leads tagged unqualified, or moved to the Manual (text only), Unqualified, Long Term Nurture or Dead Leads stage, on the day they came in are left out.`;
 
 // Speed to Lead standard (%): at or above it is on target, below it isn't. No tiers —
 // beating it is simply good. One place to change; every view reads this.
