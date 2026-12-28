@@ -10,10 +10,12 @@ export const SPEED_TO_LEAD_MINUTES = 30;
 // left out. Shift times from Viktor's check-in are still read as they are.
 export const SPEED_DAY_START = '10:30';
 export const SPEED_WEEKDAYS_ONLY = true;
-// Days of the year (London, MM-DD) Speed to Lead isn't measured, every year: Christmas Eve
-// and Christmas Day.
-export const SPEED_EXCLUDED_DAYS = ['12-24', '12-25'];
-export const SPEED_WINDOW_TEXT = `Measured Monday to Friday, except 24 and 25 December, from ${SPEED_DAY_START} until the end of the setter's shift. Leads tagged unqualified, or moved to the Manual (text only), Unqualified, Long Term Nurture or Dead Leads stage, on the day they came in are left out.`;
+// Days the team is closed (London, yyyy-mm-dd), as on the UNCAHP Team Rota calendar.
+// Speed to Lead isn't measured on them. Add each closure here.
+export const SPEED_CLOSED_DAYS = [
+  '2026-12-24', '2026-12-25', '2026-12-26', '2026-12-27', '2026-12-28',   // Closed Xmas
+];
+export const SPEED_WINDOW_TEXT = `Measured Monday to Friday, except days the team is closed (24 to 28 December 2026), from ${SPEED_DAY_START} until the end of the setter's shift. Leads tagged unqualified, or moved to the Manual (text only), Unqualified, Long Term Nurture or Dead Leads stage, on the day they came in are left out.`;
 
 // Speed to Lead standard (%): at or above it is on target, below it isn't. No tiers —
 // beating it is simply good. One place to change; every view reads this.
