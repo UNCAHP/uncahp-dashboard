@@ -20,7 +20,7 @@ import { rejectUnlessReader } from '@/lib/apiAuth';
 //                all the funnel's opt-in tags; deposits from GHL payments.
 //   first_party  the funnel's own page tracking (a split test, or a funnel with no Meta
 //                campaigns mapped). `winner` names the version shown once a test is decided.
-//   meta_ghl_first_party_views  as meta_ghl, but Meta reported no LP views (restricted
+//   meta_ghl_first_party_views  as meta_ghl, but Meta reported almost no LP views (restricted
 //                attribution) so lp_views are the funnel's own first-party views.
 // `deposits_are` says what a funnel's deposits count: 'payments', or 'booked_calls' for B2B
 // funnels (UNCAHP's own), where GHL deposits are opt-ins tagged as having booked a call.

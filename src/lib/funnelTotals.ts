@@ -36,13 +36,16 @@ export function splitTotals(test: SplitTest | null | undefined, metaCampaigns: n
   return { views: r.views, optins: r.optins, deposits: r.deposits, versions: test.variants.length, winner: null as string | null };
 }
 
-// Meta reports no landing page views for a tracked funnel (its attribution is restricted, or
-// the pixel isn't firing): the funnel's own first-party views stand in for that one stage.
-// Opt-ins and deposits stay on GHL, which Meta's restriction doesn't touch.
+// Meta reports next to no landing page views for a tracked funnel (its attribution is
+// restricted, or the pixel isn't firing): the funnel's own first-party views stand in for that
+// one stage. "Next to none" is under a tenth of what the funnel recorded itself, not strictly
+// zero: a restricted campaign still lets the odd view through, and one stray view must not
+// switch the stand-in off. Opt-ins and deposits stay on GHL, which the restriction doesn't touch.
+const META_VIEWS_MIN_SHARE = 0.1;
 export function firstPartyLpViews(test: SplitTest | null | undefined, m: Pick<FunnelMetrics, 'lp_views' | 'meta_campaign_count'>): number | null {
-  if (!test || test.mode !== 'measure' || m.meta_campaign_count === 0 || (m.lp_views ?? 0) > 0) return null;
+  if (!test || test.mode !== 'measure' || m.meta_campaign_count === 0) return null;
   const views = test.ranged ? test.ranged.views : test.totalViews;
-  return views > 0 ? views : null;
+  return views > 0 && (m.lp_views ?? 0) < views * META_VIEWS_MIN_SHARE ? views : null;
 }
 
 export function applySplitTotals(m: FunnelMetrics, test?: SplitTest): FunnelMetrics {
