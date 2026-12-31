@@ -5,6 +5,8 @@ import { supabaseAdmin } from './supabase';
 // Funnels follow their Meta campaigns (hourly, /api/cron/funnel-status):
 //  - an active funnel is archived once NONE of its mapped campaigns has an ad running.
 //    A campaign that is switched on but has every ad or ad set paused counts as off.
+//  - a failed payment stops every ad in the account while the ads still say ACTIVE, so an
+//    unsettled ad account counts as nothing running, until the balance is paid.
 //  - a funnel this job archived (auto_archived) is restored when one of its campaigns has
 //    an ad running again. A funnel archived by hand is never touched.
 //  - funnels with no mapped campaigns (organic) are skipped, and so is any funnel with a
@@ -15,6 +17,9 @@ import { supabaseAdmin } from './supabase';
 const GRAPH = 'https://graph.facebook.com/v21.0';
 // Ad statuses that mean the ad is running or about to (in review straight after launch).
 const RUNNING = ['ACTIVE', 'IN_PROCESS', 'PENDING_REVIEW', 'PREAPPROVED', 'WITH_ISSUES'];
+
+// Ad account status "unsettled": Meta has stopped the account's ads over an unpaid balance.
+const ACCOUNT_UNSETTLED = 3;
 
 export type FunnelStatusChange = { id: string; name: string; to: 'archived' | 'active' };
 export type FunnelStatusResult = {
@@ -35,13 +40,21 @@ async function campaignRunning(campaignId: string, token: string): Promise<boole
   return (j.data ?? []).length > 0;
 }
 
+// true = the account's ads are stopped over a payment, false = not, string = Meta's error.
+async function accountUnsettled(accountId: string, token: string): Promise<boolean | string> {
+  const id = `act_${accountId.replace(/^act_/, '')}`;
+  const j = await graphGet<never>(`${GRAPH}/${id}?fields=account_status&access_token=${token}`) as { account_status?: number; error?: { message?: string } };
+  if (j.error) return j.error.message ?? 'Meta API error';
+  return j.account_status === ACCOUNT_UNSETTLED;
+}
+
 export async function syncFunnelStatuses({ dryRun = false } = {}): Promise<FunnelStatusResult> {
   const token = process.env.META_ACCESS_TOKEN;
   if (!token) return { ok: false, error: 'META_ACCESS_TOKEN is not set', checked: 0, changes: [], unknown: [] };
 
   const [first, { data: clients, error: cErr }] = await Promise.all([
     supabaseAdmin.from('funnels').select('id, client_id, name, status, meta_campaign_ids, auto_archived'),
-    supabaseAdmin.from('clients').select('ghl_location_id, status'),
+    supabaseAdmin.from('clients').select('ghl_location_id, status, meta_ad_account_id'),
   ]);
   let { data: funnels, error } = first;
   // Before migration 0026 nothing was auto-archived. (Writes still fail without it, so the
@@ -69,13 +82,26 @@ export async function syncFunnelStatuses({ dryRun = false } = {}): Promise<Funne
     batch.forEach((id, k) => state.set(id, res[k]));
   }
 
+  // And each client's ad account, for payment failures.
+  const accountOf = new Map((clients ?? []).filter(c => c.meta_ad_account_id).map(c => [c.ghl_location_id as string, String(c.meta_ad_account_id)]));
+  const accounts = [...new Set(candidates.map(f => accountOf.get(f.client_id)).filter((a): a is string => !!a))];
+  const unsettled = new Map<string, boolean | string>();
+  for (let i = 0; i < accounts.length; i += 5) {
+    const batch = accounts.slice(i, i + 5);
+    const res = await Promise.all(batch.map(a => accountUnsettled(a, token)));
+    batch.forEach((a, k) => unsettled.set(a, res[k]));
+  }
+
   const changes: FunnelStatusChange[] = [];
   const unknown: FunnelStatusResult['unknown'] = [];
   for (const f of candidates) {
     const s = (f.meta_campaign_ids as string[]).map(id => state.get(id));
-    const running = s.some(v => v === true);
-    const failed = s.find((v): v is string => typeof v === 'string');
     const name = f.name ?? f.id;
+    const stopped = unsettled.get(accountOf.get(f.client_id) ?? '');
+    // Account state unknown: don't bring a funnel back that may be hidden over a payment.
+    if (typeof stopped === 'string' && f.status === 'archived') { unknown.push({ name, error: stopped }); continue; }
+    const running = stopped !== true && s.some(v => v === true);
+    const failed = stopped === true ? undefined : s.find((v): v is string => typeof v === 'string');
     if (f.status === 'active' && !running) {
       if (failed) { unknown.push({ name, error: failed }); continue; }
       changes.push({ id: f.id, name, to: 'archived' });
